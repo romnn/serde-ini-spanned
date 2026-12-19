@@ -308,7 +308,6 @@ pub(crate) struct Parser<B> {
     config: Config,
     assignment_delimiters: AhoCorasick,
     comment_prefixes: AhoCorasick,
-    inline_comment_prefixes: AhoCorasick,
     lines: crate::lines::Lines<B>,
 }
 
@@ -316,11 +315,9 @@ impl<B> Parser<B> {
     pub fn new(buf: B, config: Config) -> Result<Self, ConfigError> {
         let assignment_delimiters = AhoCorasick::new(&config.assignment_delimiters)?;
         let comment_prefixes = AhoCorasick::new(&config.comment_prefixes)?;
-        let inline_comment_prefixes = AhoCorasick::new(&config.inline_comment_prefixes)?;
         Ok(Self {
             assignment_delimiters,
             comment_prefixes,
-            inline_comment_prefixes,
             lines: crate::lines::Lines::new(buf),
             config,
         })
@@ -394,22 +391,23 @@ where
             // line or follows whitespace, so a prefix inside a delimiter or value such as
             // `http://` is text.
             let text = &line[span.clone()];
-            let inline_comment_prefix = self
-                .inline_comment_prefixes
-                .find_overlapping_iter(text)
-                .filter(|prefix| {
-                    text[..prefix.start()]
-                        .chars()
-                        .next_back()
-                        .is_none_or(char::is_whitespace)
-                })
-                .min_by_key(aho_corasick::Match::start);
+            let after_whitespace = text
+                .char_indices()
+                .filter(|(_, c)| c.is_whitespace())
+                .map(|(at, c)| at + c.len_utf8());
+            let inline_comment_prefix = std::iter::once(0).chain(after_whitespace).find_map(|at| {
+                self.config
+                    .inline_comment_prefixes
+                    .iter()
+                    .find(|prefix| text[at..].starts_with(*prefix))
+                    .map(|prefix| at..at + prefix.len())
+            });
 
             if let Some(prefix) = inline_comment_prefix {
-                let comment_span = compact_span(&line, span.start + prefix.end()..span.end);
+                let comment_span = compact_span(&line, span.start + prefix.end..span.end);
                 let value = &line[comment_span.clone()];
 
-                span = compact_span(&line, span.start..span.start + prefix.start());
+                span = compact_span(&line, span.start..span.start + prefix.start);
                 items.push(Spanned::new(
                     in_source(comment_span),
                     Item::Comment { text: value.into() },

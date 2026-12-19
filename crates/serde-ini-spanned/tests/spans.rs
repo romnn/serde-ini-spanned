@@ -6,7 +6,7 @@ use codespan_reporting::{
     term,
 };
 use color_eyre::eyre;
-use serde_ini_spanned::{Error, Options, ParseConfig, Span, Value, from_str};
+use serde_ini_spanned::{Error, Options, ParseConfig, Span, Value, from_str, parse::SyntaxError};
 use similar_asserts::assert_eq as sim_assert_eq;
 
 fn parse(source: &str, options: Options) -> Result<Value, Error> {
@@ -226,6 +226,30 @@ fn inline_comment_prefixes_start_a_comment_only_after_whitespace() -> eyre::Resu
         ("s", "lien", "http://site.fr")
     );
     Ok(())
+}
+
+#[test]
+fn an_empty_inline_comment_prefix_does_not_split_a_character() {
+    // An empty prefix matches at every byte, including inside `é`, but a comment can only start
+    // at the start of the line or after whitespace. It starts at the start of the line here,
+    // which leaves no assignment.
+    let source = indoc::indoc! {"
+        [s]
+        é = 1"};
+    let options = Options {
+        parser_config: ParseConfig::default().with_inline_comment_prefixes([""]),
+        ..Options::default()
+    };
+    let result = parse(source, options);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Syntax(
+                SyntaxError::MissingAssignmentDelimiter { .. }
+            ))
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]
