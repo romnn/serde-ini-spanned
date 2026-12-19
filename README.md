@@ -30,11 +30,7 @@ cargo add serde-ini-spanned
 use serde_ini_spanned::{Options, from_str};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let ini = indoc::indoc! {"
-        [server]
-        host = example.org
-        port = 8080
-    "};
+    let ini = "[server]\nhost = example.org\nport = 8080\n";
 
     // Warnings, such as a duplicate option, collect here, labeled with the file id 0.
     let mut diagnostics = Vec::new();
@@ -42,7 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let port = config.get_int("server", "port")?.ok_or("no port")?;
     assert_eq!(port.inner, 8080);
-    // Every value keeps the byte range it was parsed from.
+    // Each value keeps the byte range it was parsed from; non-ASCII text before it
+    // on its line still shifts the span (#3).
     assert_eq!(&ini[port.span], "8080");
     Ok(())
 }

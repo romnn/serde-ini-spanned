@@ -7,6 +7,9 @@ pub type Span = std::ops::Range<usize>;
 
 /// A value together with the byte range of the source it was parsed from.
 ///
+/// Non-ASCII text before a value on its line currently shifts the span
+/// ([#3](https://github.com/romnn/serde-ini-spanned/issues/3)).
+///
 /// Equality, ordering and hashing compare only the value, so a span never affects a lookup.
 #[derive(Debug, Clone)]
 pub struct Spanned<T> {
