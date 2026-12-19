@@ -221,7 +221,7 @@ fn error_label_text(source: &str, err: &Error) -> Vec<String> {
 
 #[test]
 fn syntax_error_spans() {
-    let cases: [(&str, ParseConfig, &[&str]); 3] = [
+    let cases: [(&str, ParseConfig, &[&str]); 4] = [
         ("[été\n", ParseConfig::default(), &["[été"]),
         (
             indoc::indoc! {"
@@ -238,6 +238,14 @@ fn syntax_error_spans() {
             "},
             ParseConfig::default(),
             &["clé sans valeur"],
+        ),
+        (
+            indoc::indoc! {"
+                [été]
+                clé # note = 1
+            "},
+            ParseConfig::default().with_inline_comment_prefixes(["#"]),
+            &["clé"],
         ),
     ];
     for (source, parser_config, expected) in cases {

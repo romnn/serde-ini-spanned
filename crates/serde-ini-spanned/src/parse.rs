@@ -387,9 +387,6 @@ where
                 },
             ));
         } else {
-            // find the assignment delimiter (e.g. '=')
-            let assignment_delimiter = self.assignment_delimiters.find(&line[span.clone()]);
-
             // find the inline comment prefix
             let inline_comment_prefix = self.inline_comment_prefixes.find(&line[span.clone()]);
 
@@ -397,12 +394,16 @@ where
                 let comment_span = compact_span(&line, span.start + prefix.end()..span.end);
                 let value = &line[comment_span.clone()];
 
-                span.end = span.start + prefix.start();
+                span = compact_span(&line, span.start..span.start + prefix.start());
                 items.push(Spanned::new(
                     in_source(comment_span),
                     Item::Comment { text: value.into() },
                 ));
             }
+
+            // Find the assignment delimiter (e.g. '=') only in the text before an inline comment,
+            // so a delimiter inside the comment cannot end the key past the end of the line.
+            let assignment_delimiter = self.assignment_delimiters.find(&line[span.clone()]);
 
             let is_empty = line.chars().all(char::is_whitespace);
 
