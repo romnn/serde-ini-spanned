@@ -517,13 +517,12 @@ mod tests {
         ParseConfig,
         parse::{DEFAULT_ASSIGNMENT_DELIMITERS, DEFAULT_COMMENT_PREFIXES},
         spanned::{DerefInner, Spanned},
-        tests::{Printer, SectionProxyExt, parse},
+        tests::{SectionProxyExt, parse},
         value::{ClearSpans, NoSectionError, Options, RawSection, Section, Value},
     };
     use color_eyre::eyre;
     use similar_asserts::assert_eq as sim_assert_eq;
     use std::fmt::Write;
-    use unindent::unindent;
 
     #[test]
     fn compact_span() {
@@ -574,7 +573,7 @@ mod tests {
             User = QEDK
         "};
 
-        let have = parse(config, Options::default(), &Printer::default()).0?;
+        let have = parse(config, Options::default()).0?;
         let mut expected = Value::with_defaults([].into_iter().collect());
 
         expected.add_section(
@@ -812,7 +811,9 @@ mod tests {
         );
         sim_assert_eq!(
             &*have.section("Long Line").unwrap()["foo"],
-            "this line is much, much longer than my editor\nlikes it."
+            indoc::indoc! {"
+                this line is much, much longer than my editor
+                likes it."}
         );
         // if self.allow_no_value:
         //     eq(cf['NoValue']['option-without-value'], None)
@@ -1012,7 +1013,9 @@ mod tests {
         //    'this line is much, much longer than my editor\nlikes it.')
         sim_assert_eq!(
             have.get("Long Line", "foo").deref_inner(),
-            Some("this line is much, much longer than my editor\nlikes it."),
+            Some(indoc::indoc! {"
+                this line is much, much longer than my editor
+                likes it."}),
         );
 
         // mapping access
@@ -1115,31 +1118,33 @@ mod tests {
         sim_assert_eq!(config.options("a").collect::<Vec<_>>(), [] as [&str; 0]);
 
         // SF bug #432369:
-        let config = unindent::unindent(&format!(
+        let config = indoc::formatdoc!(
             "
             [MySection]
             Option{} first line   
             \tsecond line   
             ",
             DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let config = parse(&config, Options::default()).0?;
 
         sim_assert_eq!(config.options("MySection").collect::<Vec<_>>(), ["option"]);
         sim_assert_eq!(
             config.get("MySection", "Option").deref_inner(),
-            Some("first line\nsecond line")
+            Some(indoc::indoc! {"
+                first line
+                second line"})
         );
 
         // SF bug #561822:
-        let config = unindent::unindent(&format!(
+        let config = indoc::formatdoc!(
             r"
             [section]
             nekey{}nevalue\n
             ",
             DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let config = parse(&config, Options::default()).0?;
 
         // cf = self.fromstring("[section]\n"
         //                      "nekey{}nevalue\n".format(self.delimiters[0]),
@@ -1219,7 +1224,7 @@ mod tests {
             "[MySection]\nOption{} first line   \n\tsecond line   \n",
             DEFAULT_ASSIGNMENT_DELIMITERS[0],
         );
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        let config = parse(&config, Options::default()).0?;
 
         sim_assert_eq!(
             config
@@ -1233,7 +1238,9 @@ mod tests {
             config.section("MySection").unwrap()["Option"]
                 .as_ref()
                 .as_str(),
-            "first line\nsecond line",
+            indoc::indoc! {"
+                first line
+                second line"},
         );
 
         // SF bug #561822:
@@ -1241,7 +1248,7 @@ mod tests {
         //     "[MySection]\nOption{} first line   \n\tsecond line   \n",
         //     DEFAULT_ASSIGNMENT_DELIMITERS[0],
         // );
-        // let mut config = parse(&config, &Printer::default()).0?;
+        // let mut config = parse(&config).0?;
 
         // cf = self.fromstring("[section]\n"
         //                      "nekey{}nevalue\n".format(self.delimiters[0]),
@@ -1286,36 +1293,45 @@ mod tests {
     fn configparser_compat_parse_errors() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = format!(
-            "[Foo]\n{}val-without-opt-name\n",
+        let config = indoc::formatdoc!(
+            "
+            [Foo]
+            {}val-without-opt-name
+            ",
             DEFAULT_ASSIGNMENT_DELIMITERS[0]
         );
-        let config = parse(&config, Options::default(), &Printer::default()).0;
+        let config = parse(&config, Options::default()).0;
         sim_assert_eq!(
             config.err().map(|err| err.to_string()).as_deref(),
             Some("syntax error: empty option name")
         );
 
-        let config = format!(
-            "[Foo]\n{}val-without-opt-name\n",
+        let config = indoc::formatdoc!(
+            "
+            [Foo]
+            {}val-without-opt-name
+            ",
             DEFAULT_ASSIGNMENT_DELIMITERS[1]
         );
-        let config = parse(&config, Options::default(), &Printer::default()).0;
+        let config = parse(&config, Options::default()).0;
         sim_assert_eq!(
             config.err().map(|err| err.to_string()).as_deref(),
             Some("syntax error: empty option name")
         );
 
         let config = "No Section!\n"; // python configparser raises `MissingSectionHeaderError`
-        let config = parse(config, Options::default(), &Printer::default()).0;
+        let config = parse(config, Options::default()).0;
         sim_assert_eq!(
             config.err().map(|err| err.to_string()).as_deref(),
             Some("syntax error: variable assignment missing one of: `=`, `:`")
         );
         // self.assertEqual(e.args, ('<???>', 1, "No Section!\n"))
 
-        let config = "[Foo]\n  wrong-indent\n";
-        let config = parse(config, Options::default(), &Printer::default()).0;
+        let config = indoc::indoc! {"
+            [Foo]
+              wrong-indent
+        "};
+        let config = parse(config, Options::default()).0;
         sim_assert_eq!(
             config.err().map(|err| err.to_string()).as_deref(),
             Some("syntax error: variable assignment missing one of: `=`, `:`")
@@ -1382,27 +1398,42 @@ mod tests {
     fn configparser_compat_boolean() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent::unindent(&format!(
+        let config = indoc::formatdoc!(
             "
-            [BOOLTEST]\n
-            T1{equals}1\n
-            T2{equals}TRUE\n
-            T3{equals}True\n
-            T4{equals}oN\n
-            T5{equals}yes\n
-            F1{equals}0\n
-            F2{equals}FALSE\n
-            F3{equals}False\n
-            F4{equals}oFF\n
-            F5{equals}nO\n
-            E1{equals}2\n
-            E2{equals}foo\n
-            E3{equals}-1\n
-            E4{equals}0.1\n
+            [BOOLTEST]
+
+            T1{equals}1
+
+            T2{equals}TRUE
+
+            T3{equals}True
+
+            T4{equals}oN
+
+            T5{equals}yes
+
+            F1{equals}0
+
+            F2{equals}FALSE
+
+            F3{equals}False
+
+            F4{equals}oFF
+
+            F5{equals}nO
+
+            E1{equals}2
+
+            E2{equals}foo
+
+            E3{equals}-1
+
+            E4{equals}0.1
+
             E5{equals}FALSE AND MORE",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let config = parse(&config, Options::default()).0?;
 
         for x in 1..5 {
             sim_assert_eq!(
@@ -1444,7 +1475,7 @@ mod tests {
 
         // our implementation is very relaxed in that we collect all the options from all the
         // occurrences of the same of section
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             "
             [Foo]
             will this be added{equals}True
@@ -1454,8 +1485,8 @@ mod tests {
             oops{equals}this won't
             ",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let config = parse(&config, Options::default()).0?;
         let mut expected = Value::default();
         expected.add_section(
             Spanned::from("Foo"),
@@ -1477,7 +1508,7 @@ mod tests {
     fn configparser_compat_get_after_duplicate_option_error() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             "
             [Foo]
             x{equals}1
@@ -1485,12 +1516,12 @@ mod tests {
             y{equals}3
             ",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
+        );
         let options = Options {
             strict: true,
             ..Options::default()
         };
-        let config = parse(&config, options, &Printer::default()).0?;
+        let config = parse(&config, options).0?;
         sim_assert_eq!(config.get("Foo", "x").deref_inner(), Some("1"));
         sim_assert_eq!(config.get("Foo", "y").deref_inner(), Some("2"));
         Ok(())
@@ -1500,14 +1531,14 @@ mod tests {
     fn configparser_compat_set_string_types() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             "
             [sect]
             option1{equals}foo
             ",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let mut config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let mut config = parse(&config, Options::default()).0?;
 
         // check that we don't get an exception when setting values in
         // an existing section using strings:
@@ -1525,7 +1556,7 @@ mod tests {
     fn configparser_compat_check_items_config() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             r"
             default {delim0} <default>
 
@@ -1536,8 +1567,8 @@ mod tests {
             ",
             delim0 = DEFAULT_ASSIGNMENT_DELIMITERS[0],
             delim1 = DEFAULT_ASSIGNMENT_DELIMITERS[1],
-        ));
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let config = parse(&config, Options::default()).0?;
         sim_assert_eq!(
             config.section("section").unwrap().items_vec(),
             vec![
@@ -1555,7 +1586,7 @@ mod tests {
     fn configparser_compat_popitem() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             r"
             [section1]
             name1 {delim0} value1
@@ -1565,8 +1596,8 @@ mod tests {
             name3 {delim0} value3
             ",
             delim0 = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let mut config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let mut config = parse(&config, Options::default()).0?;
 
         sim_assert_eq!(
             config.pop().map(|section| section.name).as_deref(),
@@ -1632,7 +1663,7 @@ mod tests {
     fn configparser_compat_setitem() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             r"
             nameD {equals} valueD
             [section1]
@@ -1643,8 +1674,8 @@ mod tests {
             name3 {equals} value3
             ",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let mut config = parse(&config, Options::default(), &Printer::default()).0?;
+        );
+        let mut config = parse(&config, Options::default()).0?;
 
         sim_assert_eq!(
             config.section("section1").map(|section| section
@@ -1794,15 +1825,15 @@ mod tests {
     fn configparser_compat_invalid_multiline_value() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(&format!(
+        let config = indoc::formatdoc!(
             "\
             [DEFAULT]
             test {equals} test
             invalid\
             ",
             equals = DEFAULT_ASSIGNMENT_DELIMITERS[0],
-        ));
-        let res = parse(&config, Options::default(), &Printer::default()).0;
+        );
+        let res = parse(&config, Options::default()).0;
         let err = res.err().map(|err| err.to_string());
         sim_assert_eq!(
             err.as_deref(),
@@ -1858,8 +1889,7 @@ mod tests {
     fn configparser_compat_no_interpolation_matches_ini() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent(
-            r"
+        let config = indoc::indoc! {r"
             [numbers]
             one = 1
             two = %(one)s * 2
@@ -1867,9 +1897,8 @@ mod tests {
 
             [hexen]
             sixteen = ${numbers:two} * 8
-            ",
-        );
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        "};
+        let config = parse(config, Options::default()).0?;
 
         sim_assert_eq!(config.get("numbers", "one").deref_inner(), Some("1"));
         sim_assert_eq!(
@@ -1891,7 +1920,7 @@ mod tests {
     fn configparser_compat_empty_case() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = parse("", Options::default(), &Printer::default()).0?;
+        let config = parse("", Options::default()).0?;
         sim_assert_eq!(config, Value::default());
         assert!(config.is_empty());
         Ok(())
@@ -1932,7 +1961,7 @@ mod tests {
                 writeln!(config, "lovely_spam{j} = {wonderful_spam}")?;
             }
         }
-        let config = parse(&config, Options::default(), &Printer::default()).0?;
+        let config = parse(&config, Options::default()).0?;
         let have = config.get("section1", "lovely_spam4");
         let want = wonderful_spam.replace("\n\t", "\n");
         sim_assert_eq!(have.deref_inner(), Some(want.as_str()));
@@ -1963,7 +1992,7 @@ mod tests {
     fn configparser_compat_parse_cfgparser_1() -> eyre::Result<()> {
         crate::tests::init();
         let config = include_str!("../test-data/cfgparser.1.ini");
-        let config = parse(config, Options::default(), &Printer::default()).0?;
+        let config = parse(config, Options::default()).0?;
         println!("{config}");
         Ok(())
     }
@@ -1982,7 +2011,7 @@ mod tests {
             },
             ..Options::default()
         };
-        let config = parse(config, options, &Printer::default()).0?;
+        let config = parse(config, options).0?;
         println!("{config}");
 
         sim_assert_eq!(
@@ -2035,7 +2064,7 @@ mod tests {
             },
             ..Options::default()
         };
-        let config = parse(config, options, &Printer::default()).0?;
+        let config = parse(config, options).0?;
         println!("{config}");
 
         sim_assert_eq!(
@@ -2082,10 +2111,6 @@ mod tests {
 
             nor the indentation"};
 
-        sim_assert_eq!(
-            multiline_expected,
-            "that is\n\n\nactually still here\n\n\nand holds all these weird newlines\n\n\nnor the indentation"
-        );
         sim_assert_eq!(
             config.section("corruption").unwrap().items_vec(),
             vec![
@@ -2150,7 +2175,7 @@ mod tests {
     fn configparser_compat_basic() -> eyre::Result<()> {
         crate::tests::init();
 
-        let config = unindent::unindent(&format!(
+        let config = indoc::formatdoc!(
             r"
             [Foo Bar]
             foo{d0}bar1
@@ -2186,7 +2211,7 @@ mod tests {
             d1 = DEFAULT_ASSIGNMENT_DELIMITERS[1],
             c0 = DEFAULT_COMMENT_PREFIXES[0],
             c1 = DEFAULT_COMMENT_PREFIXES[1],
-        ));
+        );
 
         let options = Options {
             parser_config: ParseConfig {
@@ -2195,7 +2220,7 @@ mod tests {
             },
             ..Options::default()
         };
-        let mut have = parse(&config, options, &Printer::default()).0?;
+        let mut have = parse(&config, options).0?;
         check_configparser_compat_basic(&mut have)?;
         // let have = super::value::from_str(&config).map_?;
         // let expected = Value {
@@ -2303,28 +2328,42 @@ mod tests {
                 gamma
         "};
 
-        let have = parse(config, Options::default(), &Printer::default()).0?;
+        let have = parse(config, Options::default()).0?;
         dbg!(&have);
         let mut expected = Value::with_defaults([].into_iter().collect());
         expected.add_section(
             Spanned::from("options.packages.find"),
             [(
                 Spanned::from("exclude"),
-                Spanned::from("\nexample*\ntests*\ndocs*\nbuild"),
+                // A value that starts on the line after its key opens with an empty line.
+                Spanned::from(indoc::indoc! {"
+
+                    example*
+                    tests*
+                    docs*
+                    build"}),
             )],
         );
         expected.add_section(
             Spanned::from("bumpversion:file:CHANGELOG.md"),
             [(
                 Spanned::from("replace"),
-                Spanned::from("**unreleased**\n**v{new_version}**"),
+                Spanned::from(indoc::indoc! {"
+                    **unreleased**
+                    **v{new_version}**"}),
             )],
         );
         expected.add_section(
             Spanned::from("bumpversion:part:release"),
             [
                 (Spanned::from("optional_value"), Spanned::from("gamma")),
-                (Spanned::from("values"), Spanned::from("\ndev\ngamma")),
+                (
+                    Spanned::from("values"),
+                    Spanned::from(indoc::indoc! {"
+
+                        dev
+                        gamma"}),
+                ),
             ],
         );
 

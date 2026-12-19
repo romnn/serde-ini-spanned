@@ -17,7 +17,6 @@ pub mod tests {
         value::{Options, Value},
     };
     use codespan_reporting::{diagnostic::Diagnostic, files, term};
-    use std::sync::{Mutex, RwLock};
 
     static INIT: std::sync::Once = std::sync::Once::new();
 
@@ -63,75 +62,30 @@ pub mod tests {
         }
     }
 
-    #[derive(Debug)]
-    pub(crate) struct Printer {
-        writer: Mutex<term::termcolor::Buffer>,
-        diagnostic_config: term::Config,
-        files: RwLock<files::SimpleFiles<String, String>>,
-    }
-
-    impl Default for Printer {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl Printer {
-        #[must_use]
-        pub(crate) fn new() -> Self {
-            let writer = term::termcolor::Buffer::ansi();
-            let diagnostic_config = term::Config {
-                styles: term::Styles::with_blue(term::termcolor::Color::Blue),
-                ..term::Config::default()
-            };
-            Self {
-                writer: Mutex::new(writer),
-                diagnostic_config,
-                files: RwLock::new(files::SimpleFiles::new()),
-            }
-        }
-
-        pub(crate) fn add_source_file(&self, name: String, source: String) -> usize {
-            let mut files = self.files.write().unwrap();
-            files.add(name, source)
-        }
-
-        pub(crate) fn emit(&self, diagnostic: &Diagnostic<usize>) -> Result<(), files::Error> {
-            term::emit(
-                &mut *self.writer.lock().unwrap(),
-                &self.diagnostic_config,
-                &*self.files.read().unwrap(),
-                diagnostic,
-            )
-        }
-
-        /// Print written diagnostics to stderr.
-        ///
-        /// This is a workaround for <https://github.com/BurntSushi/termcolor/issues/51>.
-        pub(crate) fn print(&self) {
-            use std::io::Write;
-            let mut writer = self.writer.lock().unwrap();
-            let _ = writer.flush();
-            eprintln!("{}", String::from_utf8_lossy(writer.as_slice()));
-        }
-    }
-
-    /// Parse an INI string and print diagnostics.
+    /// Parse an INI string and print its diagnostics to stderr.
     pub(crate) fn parse(
         config: &str,
         options: Options,
-        printer: &Printer,
     ) -> (Result<Value, super::Error>, usize, Vec<Diagnostic<usize>>) {
-        let file_id = printer.add_source_file("config.ini".to_string(), config.to_string());
+        let mut files = files::SimpleFiles::new();
+        let file_id = files.add("config.ini".to_string(), config.to_string());
         let mut diagnostics = vec![];
         let config = crate::from_str(config, options, file_id, &mut diagnostics);
         if let Err(ref err) = config {
             diagnostics.extend(err.to_diagnostics(file_id));
         }
+        let diagnostic_config = term::Config {
+            styles: term::Styles::with_blue(term::termcolor::Color::Blue),
+            ..term::Config::default()
+        };
+        // The test harness captures only what goes through `eprintln!`, not termcolor's own stderr
+        // stream (https://github.com/BurntSushi/termcolor/issues/51), so render into a buffer.
+        let mut buffer = term::termcolor::Buffer::ansi();
         for diagnostic in &diagnostics {
-            printer.emit(diagnostic).expect("emit diagnostic");
+            term::emit(&mut buffer, &diagnostic_config, &files, diagnostic)
+                .expect("emit diagnostic");
         }
-        printer.print();
+        eprintln!("{}", String::from_utf8_lossy(buffer.as_slice()));
         (config, file_id, diagnostics)
     }
 }

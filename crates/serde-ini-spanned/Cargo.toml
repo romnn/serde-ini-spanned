@@ -47,7 +47,6 @@ codespan-reporting = "0"
 color-eyre = "0"
 similar-asserts = "1"
 indoc = "2"
-unindent = "0"
 
 # pest-test = "0"
 # pest-test-gen = "0"
