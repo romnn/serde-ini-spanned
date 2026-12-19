@@ -1,8 +1,8 @@
 [files]
 ignore-files = true
 extend-exclude = [
-  "test-data/**/*",
-  "tests/pest/**/*",
+  "crates/serde-ini-spanned/test-data/**/*",
+  "crates/serde-ini-spanned/tests/pest/**/*",
 ]
 
 [default]

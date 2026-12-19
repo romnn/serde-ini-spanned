@@ -2,21 +2,20 @@
 #[grammar = "./ini.pest"]
 pub struct IniParser;
 
-#[pest_test_gen::pest_tests(
-    crate::parse2::IniParser,
-    crate::parse2::Rule,
-    "document",
-    // subdir = "",
-    dir = "tests/pest",
-    strict = true,
-    recursive = true,
-    lazy_static = true
-)]
-#[cfg(test)]
-mod pest_tests {}
-
 #[cfg(test)]
 mod tests {
+    #[pest_test_gen::pest_tests(
+        crate::parse2::IniParser,
+        crate::parse2::Rule,
+        "document",
+        // subdir = "",
+        dir = "tests/pest",
+        strict = true,
+        recursive = true,
+        lazy_static = true
+    )]
+    mod grammar {}
+
     use super::{IniParser, Rule};
     use color_eyre::eyre;
     use pest::Parser;

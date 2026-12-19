@@ -1,9 +1,21 @@
+//! Values paired with the byte range of the source they were parsed from.
+
+/// A source file id for [`codespan_reporting`] diagnostics, as its `SimpleFiles` hands out.
 pub type FileId = usize;
+/// A byte range in the parsed source.
 pub type Span = std::ops::Range<usize>;
 
+/// A value together with the byte range of the source it was parsed from.
+///
+/// Non-ASCII text before a value on its line currently shifts the span
+/// ([#3](https://github.com/romnn/serde-ini-spanned/issues/3)).
+///
+/// Equality, ordering and hashing compare only the value, so a span never affects a lookup.
 #[derive(Debug, Clone)]
 pub struct Spanned<T> {
+    /// The value.
     pub inner: T,
+    /// The byte range of the value in the source.
     pub span: Span,
 }
 
@@ -36,8 +48,12 @@ where
     }
 }
 
+/// Dereferences the value inside an [`Option`], such as an `Option<&Spanned<String>>` into an
+/// `Option<&str>`.
 pub trait DerefInner {
+    /// The type the value dereferences to.
     type Target: ?Sized;
+    /// Returns the dereferenced value, or `None` when there is none.
     fn deref_inner(&self) -> Option<&Self::Target>;
 }
 
@@ -59,6 +75,7 @@ impl<T> AsRef<T> for Spanned<T> {
 }
 
 impl<T> Spanned<T> {
+    /// Pairs `value` with the source `span` it was parsed from.
     pub fn new(span: impl Into<Span>, value: T) -> Self {
         Self {
             span: span.into(),
@@ -66,6 +83,7 @@ impl<T> Spanned<T> {
         }
     }
 
+    /// Pairs `value` with an empty span, for a value that does not come from a source.
     pub const fn dummy(value: T) -> Self {
         Self {
             span: Span { start: 0, end: 0 },
@@ -73,6 +91,7 @@ impl<T> Spanned<T> {
         }
     }
 
+    /// Returns the value without its span.
     pub fn into_inner(self) -> T {
         self.inner
     }

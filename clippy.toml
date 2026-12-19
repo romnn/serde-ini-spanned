@@ -5,6 +5,6 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 
-disallowed-macros = [
-  { path = "std::dbg", reason = "remove before commit" },
-]
+# Proper nouns that look like code identifiers but should not be backticked in prose.
+# `..` APPENDS to clippy's built-in list (GitHub, OAuth, …) instead of replacing it.
+doc-valid-idents = [".."]

@@ -1,4 +1,8 @@
+//! Line iteration that keeps the byte offset of every line.
+
 /// An iterator over the lines of an instance of `BufRead`.
+///
+/// Each item is the byte offset of a line and the line without its `\n` or `\r\n` ending.
 #[derive(Debug)]
 pub struct Lines<B> {
     offset: usize,
@@ -6,6 +10,7 @@ pub struct Lines<B> {
 }
 
 impl<B> Lines<B> {
+    /// Reads lines from `buf`, counting byte offsets from its current position.
     pub fn new(buf: B) -> Self {
         Self { buf, offset: 0 }
     }

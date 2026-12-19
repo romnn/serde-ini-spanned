@@ -1,3 +1,5 @@
+//! The parsed configuration, its sections, and the functions that parse it.
+
 use crate::diagnostics::DiagnosticExt;
 use crate::spanned::{Span, Spanned};
 use crate::{
@@ -8,9 +10,13 @@ use codespan_reporting::diagnostic::{Diagnostic, Label};
 use indexmap::{Equivalent, IndexMap};
 use std::hash::Hash;
 
+/// A value that is not one of the boolean words [`convert_to_boolean`] accepts.
 #[derive(thiserror::Error, Debug)]
 #[error("invalid boolean: {0:?}")]
-pub struct InvalidBooleanError(pub String);
+pub struct InvalidBooleanError(
+    /// The rejected value, lowercased.
+    pub String,
+);
 
 /// Return a boolean value translating from other types if necessary.
 ///
@@ -27,9 +33,12 @@ pub fn convert_to_boolean(value: &str) -> Result<bool, InvalidBooleanError> {
     }
 }
 
+/// Resets every span to empty, so debug output carries no source positions.
 pub trait ClearSpans {
+    /// Resets every span in place.
     fn clear_spans(&mut self);
 
+    /// Returns the value with every span reset.
     #[must_use]
     fn cleared_spans(mut self) -> Self
     where
@@ -40,11 +49,16 @@ pub trait ClearSpans {
     }
 }
 
+/// The options of a section in insertion order, keyed by lowercase option name.
 pub type RawSection = IndexMap<Spanned<String>, Spanned<String>>;
 
+/// A named section of options.
+///
+/// Option names are lowercased when set and when looked up, as in configparser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     inner: RawSection,
+    /// The section name, spanning the name between the brackets of its header.
     pub name: Spanned<String>,
 }
 
@@ -102,17 +116,20 @@ impl std::fmt::Display for Section {
 }
 
 impl Section {
+    /// Sets the section name.
     #[must_use]
     pub fn with_name(mut self, name: Spanned<String>) -> Self {
         self.name = name;
         self
     }
 
+    /// Returns whether the section has no options.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
 
+    /// Returns the section with every option name lowercased, the form that lookups expect.
     #[must_use]
     pub fn lowercase_keys(self) -> Self {
         self.into_iter()
@@ -123,11 +140,13 @@ impl Section {
             .collect()
     }
 
+    /// Returns the span of the section name.
     #[must_use]
     pub fn span(&self) -> &Span {
         &self.name.span
     }
 
+    /// Removes the options in `range` of the insertion order and iterates over them.
     pub fn drain<R>(
         &mut self,
         range: R,
@@ -138,6 +157,7 @@ impl Section {
         self.inner.drain(range)
     }
 
+    /// Iterates over the options in insertion order.
     #[must_use]
     pub fn iter(
         &self,
@@ -145,16 +165,19 @@ impl Section {
         self.inner.iter()
     }
 
+    /// Iterates over the option names in insertion order, like [`Self::keys`].
     #[must_use]
     pub fn options(&self) -> indexmap::map::Keys<'_, Spanned<String>, Spanned<String>> {
         self.keys()
     }
 
+    /// Iterates over the option names in insertion order.
     #[must_use]
     pub fn keys(&self) -> indexmap::map::Keys<'_, Spanned<String>, Spanned<String>> {
         self.inner.keys()
     }
 
+    /// Sets option `key`, lowercasing its name, and returns the value it replaces.
     pub fn set(
         &mut self,
         mut key: Spanned<String>,
@@ -164,6 +187,7 @@ impl Section {
         self.inner.insert(key, value)
     }
 
+    /// Returns the value of option `key` for modification, matched case-insensitively.
     pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -172,6 +196,7 @@ impl Section {
         self.inner.get_mut(&key)
     }
 
+    /// Returns the stored name and the value of option `key`, matched case-insensitively.
     pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&Spanned<String>, &Spanned<String>)>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -180,6 +205,7 @@ impl Section {
         self.inner.get_key_value(&key)
     }
 
+    /// Returns the value of option `key`, matched case-insensitively.
     pub fn get<Q>(&self, key: &Q) -> Option<&Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -188,6 +214,7 @@ impl Section {
         self.inner.get(&key)
     }
 
+    /// Returns whether option `key` is set, matched case-insensitively.
     pub fn has_option<Q>(&self, key: &Q) -> bool
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -196,6 +223,9 @@ impl Section {
         self.inner.contains_key(&key)
     }
 
+    /// Removes option `key`, matched case-insensitively, and returns its value.
+    ///
+    /// The remaining options keep their order.
     pub fn remove_option<Q>(&mut self, key: &Q) -> Option<Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -248,17 +278,29 @@ impl Section {
     }
 }
 
+/// Panics when the option is missing; [`Section::get_mut`] returns `None` instead.
 impl std::ops::IndexMut<&str> for Section {
     fn index_mut(&mut self, index: &str) -> &mut Self::Output {
-        self.get_mut(index).unwrap()
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`Index` can only report a missing option by panicking, as `HashMap` does"
+        )]
+        let value = &mut self.inner[&index.lowercase()];
+        value
     }
 }
 
+/// Panics when the option is missing; [`Section::get`] returns `None` instead.
 impl std::ops::Index<&str> for Section {
     type Output = Spanned<String>;
 
     fn index(&self, index: &str) -> &Self::Output {
-        self.get(index).unwrap()
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`Index` can only report a missing option by panicking, as `HashMap` does"
+        )]
+        let value = &self.inner[&index.lowercase()];
+        value
     }
 }
 
@@ -301,8 +343,14 @@ impl<'a> IntoIterator for &'a Section {
     }
 }
 
+/// The sections of a configuration in the order they first appear, keyed by name.
 pub type Sections = IndexMap<Spanned<String>, Section>;
 
+/// A parsed INI configuration.
+///
+/// Options before the first section header are its defaults.
+/// [`SectionProxy::has_option`] falls back on them, and [`SectionProxy::keys`] lists their names
+/// after those of the section.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct Value {
     sections: Sections,
@@ -337,10 +385,12 @@ impl ClearSpans for Value {
     }
 }
 
+/// A shared view of a section together with the defaults of its configuration.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SectionProxy<'a> {
+    /// The section, without the defaults.
     pub section: &'a Section,
-    defaults: Option<&'a Section>,
+    defaults: &'a Section,
 }
 
 impl AsRef<Section> for SectionProxy<'_> {
@@ -367,17 +417,19 @@ impl<'a> PartialEq<RawSection> for &'a SectionProxy<'a> {
     }
 }
 
+/// Panics when the option is missing; [`SectionProxy::get`] returns `None` instead.
 impl std::ops::Index<&str> for SectionProxy<'_> {
     type Output = Spanned<String>;
 
     fn index(&self, index: &str) -> &Self::Output {
-        self.get(index).unwrap()
+        &self.section[index]
     }
 }
 
+/// A mutable view of a section together with the defaults of its configuration.
 pub struct SectionProxyMut<'a> {
     section: &'a mut Section,
-    defaults: Option<&'a Section>,
+    defaults: &'a Section,
 }
 
 impl std::fmt::Debug for SectionProxyMut<'_> {
@@ -398,29 +450,36 @@ impl<'a> PartialEq<RawSection> for &'a SectionProxyMut<'a> {
     }
 }
 
+/// Panics when the option is missing; [`SectionProxyMut::get_by_ref`] returns `None` instead.
 impl std::ops::Index<&str> for SectionProxyMut<'_> {
     type Output = Spanned<String>;
 
     fn index(&self, index: &str) -> &Self::Output {
-        self.get_by_ref(index).unwrap()
+        &self.section[index]
     }
 }
 
+/// Panics when the option is missing; [`SectionProxyMut::get_mut`] returns `None` instead.
 impl std::ops::IndexMut<&str> for SectionProxyMut<'_> {
     fn index_mut(&mut self, index: &str) -> &mut Self::Output {
-        self.get_mut(index).unwrap()
+        &mut self.section[index]
     }
 }
 
 impl<'a> SectionProxyMut<'a> {
+    /// Returns the options of the section for direct modification.
+    ///
+    /// A name inserted here is not lowercased, and lookups miss it unless it already is.
     pub fn section_mut(&mut self) -> &mut RawSection {
         &mut self.section.inner
     }
 
+    /// Replaces the whole section, its name included.
     pub fn replace_with(&mut self, section: Section) {
         *self.section = section;
     }
 
+    /// Removes the options in `range` of the insertion order and iterates over them.
     pub fn drain<R>(
         &mut self,
         range: R,
@@ -431,6 +490,7 @@ impl<'a> SectionProxyMut<'a> {
         self.section_mut().drain(range)
     }
 
+    /// Sets option `key`, lowercasing its name, and returns the value it replaces.
     pub fn set(
         &mut self,
         mut key: Spanned<String>,
@@ -440,6 +500,10 @@ impl<'a> SectionProxyMut<'a> {
         self.section_mut().insert(key, value)
     }
 
+    /// Returns the value of option `key` in the section for modification, matched
+    /// case-insensitively.
+    ///
+    /// The defaults are not consulted.
     pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -448,6 +512,8 @@ impl<'a> SectionProxyMut<'a> {
         self.section_mut().get_mut(&key)
     }
 
+    /// Like [`Self::get_mut`], but consumes the proxy, so the reference lives as long as the
+    /// configuration borrow.
     pub fn get_mut_owned<Q>(self, key: &'a Q) -> Option<&'a mut Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -456,6 +522,9 @@ impl<'a> SectionProxyMut<'a> {
         self.section.get_mut(&key)
     }
 
+    /// Removes option `key` from the section, matched case-insensitively, and returns its value.
+    ///
+    /// The remaining options keep their order.
     pub fn remove_option<Q>(&mut self, key: &Q) -> Option<Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -465,7 +534,9 @@ impl<'a> SectionProxyMut<'a> {
     }
 }
 
+/// Converts an option name to the lowercase form that sections store.
 pub trait Lowercase {
+    /// Returns the name in lowercase.
     fn lowercase(&self) -> String;
 }
 
@@ -499,13 +570,16 @@ impl Lowercase for &Spanned<String> {
     }
 }
 
+/// A section without a name or options.
 pub static EMPTY_SECTION: std::sync::LazyLock<Section> = std::sync::LazyLock::new(Section::default);
 
+/// Iterates over the option names of a section, then over those of the defaults.
 pub type Keys<'a> = std::iter::Chain<
     indexmap::map::Keys<'a, Spanned<String>, Spanned<String>>,
     indexmap::map::Keys<'a, Spanned<String>, Spanned<String>>,
 >;
 
+/// The same iterator as [`Keys`].
 pub type OwnedKeys<'a> = std::iter::Chain<
     indexmap::map::Keys<'a, Spanned<String>, Spanned<String>>,
     indexmap::map::Keys<'a, Spanned<String>, Spanned<String>>,
@@ -514,57 +588,57 @@ pub type OwnedKeys<'a> = std::iter::Chain<
 macro_rules! impl_section_proxy {
     ($name:ident) => {
         impl<'a> $name<'a> {
+            /// Returns the span of the section name.
             #[must_use]
             pub fn span(&self) -> &Span {
                 &self.section.name.span
             }
 
+            /// Returns the options of the section, without the defaults.
             #[must_use]
             pub fn section(&self) -> &RawSection {
                 &self.section.inner
             }
 
-            #[deprecated]
+            /// Iterates over the option names of the section, then over those of the defaults.
+            #[deprecated(note = "use `keys_by_ref`")]
             pub fn options_by_ref(&self) -> Keys<'_> {
                 self.keys_by_ref()
             }
 
+            /// Iterates over the option names of the section, then over those of the defaults, like
+            /// [`Self::keys`].
             pub fn options(self) -> Keys<'a> {
                 self.keys()
             }
 
+            /// Iterates over the options of the defaults, then over those of the section.
+            ///
+            /// An option set in both appears twice.
             pub fn iter(
                 self,
             ) -> std::iter::Chain<
                 indexmap::map::Iter<'a, Spanned<std::string::String>, Spanned<std::string::String>>,
                 indexmap::map::Iter<'a, Spanned<std::string::String>, Spanned<std::string::String>>,
             > {
-                // TODO(remove the unwrap here)
-                self.defaults.unwrap().iter().chain(self.section.iter())
+                self.defaults.iter().chain(self.section.iter())
             }
 
+            /// Iterates over the option names of the section, then over those of the defaults.
+            ///
+            /// A name set in both appears twice.
             pub fn keys(self) -> OwnedKeys<'a> {
-                // let empty_section: &Section = &*EMPTY_SECTION;
-                let section_keys: indexmap::map::Keys<'a, Spanned<String>, Spanned<String>> =
-                    self.section.keys();
-                let default_section_keys: indexmap::map::Keys<
-                    'a,
-                    Spanned<String>,
-                    Spanned<String>,
-                > = self.defaults.unwrap().inner.keys();
-
-                section_keys.chain(default_section_keys)
+                self.section.keys().chain(self.defaults.keys())
             }
 
+            /// Like [`Self::keys`], but borrows the proxy instead of consuming it.
             pub fn keys_by_ref(&self) -> Keys<'_> {
-                let empty_section: &Section = &*EMPTY_SECTION;
-                let default_section: Option<&Section> = self.defaults.as_deref();
-
-                self.section
-                    .keys()
-                    .chain(default_section.unwrap_or(empty_section).inner.keys())
+                self.section.keys().chain(self.defaults.keys())
             }
 
+            /// Returns the value of option `key` in the section, matched case-insensitively.
+            ///
+            /// The defaults are not consulted.
             pub fn get<Q>(self, key: &Q) -> Option<&'a Spanned<String>>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -573,19 +647,7 @@ macro_rules! impl_section_proxy {
                 self.section.get(&key)
             }
 
-            /// Get an option value for a given section.
-            ///
-            /// If `vars` is provided, it must be a dictionary. The option is looked up
-            /// in `vars` (if provided), `section`, and in `DEFAULTSECT` in that order.
-            /// If the key is not found and `fallback` is provided, it is used as
-            /// a fallback value. `None` can be provided as a `fallback` value.
-            ///
-            /// If interpolation is enabled and the optional argument `raw` is False,
-            /// all interpolations are expanded in the return values.
-            ///
-            /// Arguments `raw`, `vars`, and `fallback` are keyword only.
-            ///
-            /// The section DEFAULT is special.
+            /// Like [`Self::get`], but borrows the proxy instead of consuming it.
             pub fn get_by_ref<'b, Q>(&self, key: &'b Q) -> Option<&Spanned<String>>
             where
                 'a: 'b,
@@ -595,6 +657,8 @@ macro_rules! impl_section_proxy {
                 self.section().get(&key)
             }
 
+            /// Returns the stored name and the value of option `key` in the section, matched
+            /// case-insensitively.
             pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&Spanned<String>, &Spanned<String>)>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -603,6 +667,8 @@ macro_rules! impl_section_proxy {
                 self.section.get_key_value(&key)
             }
 
+            /// Returns the span of the name of option `key` in the section, matched
+            /// case-insensitively.
             pub fn key_span<Q>(&self, key: &Q) -> Option<&Span>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -611,6 +677,7 @@ macro_rules! impl_section_proxy {
                 self.section.get_key_value(&key).map(|(k, _)| &k.span)
             }
 
+            /// Like [`Self::get`], with the key borrowed as long as the configuration.
             pub fn get_owned<Q>(self, key: &'a Q) -> Option<&'a Spanned<String>>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -619,10 +686,8 @@ macro_rules! impl_section_proxy {
                 self.section.get(&key)
             }
 
-            // Check for the existence of a given option in a given section.
-            //
-            // If the specified `section` is None or an empty string, DEFAULT is
-            // assumed. If the specified `section` does not exist, returns False."""
+            /// Returns whether option `key` is set in the section or in the defaults, matched
+            /// case-insensitively.
             pub fn has_option<Q>(&self, key: &Q) -> bool
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -630,14 +695,11 @@ macro_rules! impl_section_proxy {
                 let key: String = key.lowercase();
                 self.section
                     .get(key.as_str())
-                    .or(self
-                        .defaults
-                        .as_ref()
-                        .and_then(|defaults| defaults.get(key.as_str())))
+                    .or_else(|| self.defaults.get(key.as_str()))
                     .is_some()
             }
 
-            /// Get floating point value.
+            /// Get integer value.
             ///
             /// # Errors
             /// Errors if the value is not a valid integer.
@@ -698,9 +760,13 @@ impl std::fmt::Display for SectionProxy<'_> {
     }
 }
 
+/// The named section does not exist.
 #[derive(thiserror::Error, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[error("missing section: {0:?}")]
-pub struct NoSectionError(pub String);
+pub struct NoSectionError(
+    /// The name of the missing section.
+    pub String,
+);
 
 impl Value {
     /// Check if the value is empty.
@@ -790,7 +856,7 @@ impl Value {
     pub fn section<'a>(&'a self, name: &str) -> Option<SectionProxy<'a>> {
         self.sections.get(name).map(|section| SectionProxy {
             section,
-            defaults: Some(&self.defaults),
+            defaults: &self.defaults,
         })
     }
 
@@ -798,14 +864,13 @@ impl Value {
     pub fn section_mut(&mut self, name: &str) -> Option<SectionProxyMut<'_>> {
         self.sections.get_mut(name).map(|section| SectionProxyMut {
             section,
-            defaults: Some(&self.defaults),
+            defaults: &self.defaults,
         })
     }
 
-    // Check for the existence of a given option in a given section.
-    //
-    // If the specified `section` is None or an empty string, DEFAULT is
-    // assumed. If the specified `section` does not exist, returns False."""
+    /// Returns whether `option` is set in `section` or in the defaults, matched case-insensitively.
+    ///
+    /// Returns `false` when the section does not exist.
     #[must_use]
     pub fn has_option(&self, section: &str, option: &str) -> bool {
         self.section(section)
@@ -1011,6 +1076,7 @@ pub struct Options {
     /// In strict mode, warnings are treated as errors.
     /// For example, duplicate options will result in an error.  
     pub strict: bool,
+    /// How lines split into sections, options and comments.
     pub parser_config: ParseConfig,
 }
 
