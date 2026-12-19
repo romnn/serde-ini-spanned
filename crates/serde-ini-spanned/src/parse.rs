@@ -166,16 +166,6 @@ pub(crate) trait Parse {
     fn parse_next(&mut self, state: &mut ParseState) -> Result<Option<Vec<Spanned<Item>>>, Error>;
 }
 
-pub(crate) fn trim_trailing_whitespace(value: &mut String, span: &mut Span) {
-    let count = value
-        .chars()
-        .rev()
-        .take_while(|c| c.is_whitespace())
-        .count();
-    span.end -= count;
-    *value = value.split_at(value.len() - count).0.to_string();
-}
-
 /// Narrows `span` to exclude the leading and trailing whitespace of `line` within it.
 ///
 /// # Panics
@@ -183,48 +173,11 @@ pub(crate) fn trim_trailing_whitespace(value: &mut String, span: &mut Span) {
 /// Panics when `span` is out of bounds of `line` or does not fall on character boundaries.
 #[must_use]
 pub fn compact_span(line: &str, span: Span) -> Span {
-    let Span { mut start, mut end } = span;
-    debug_assert!(start <= end);
-
-    start += line[start..]
-        .chars()
-        .take_while(|c| c.is_whitespace())
-        .count();
-
-    debug_assert!(start <= end);
-
-    end -= line[start..end]
-        .chars()
-        .rev()
-        .take_while(|c| c.is_whitespace())
-        .count();
-
-    debug_assert!(start <= end);
-    Span { start, end }
-}
-
-fn to_byte_span(line: &str, span: Span) -> Span {
-    let start = line
-        .char_indices()
-        .nth(span.start)
-        .map_or(span.start, |(offset, _)| offset);
-    let end = line
-        .char_indices()
-        .nth(span.end)
-        .map_or(span.end, |(offset, _)| offset);
-    Span { start, end }
-}
-
-trait AddOffset {
-    fn add_offset(self, offset: usize) -> Self;
-}
-
-impl AddOffset for Span {
-    fn add_offset(self, offset: usize) -> Self {
-        Self {
-            start: self.start + offset,
-            end: self.end + offset,
-        }
+    let text = &line[span.clone()];
+    let start = span.start + text.len() - text.trim_start().len();
+    Span {
+        start,
+        end: start + text.trim().len(),
     }
 }
 
@@ -269,6 +222,9 @@ pub struct Config {
     pub comment_prefixes: Vec<&'static str>,
 
     /// Comment prefixes that denote inline comments.
+    ///
+    /// As in configparser, a prefix starts a comment only at the start of a line or after
+    /// whitespace, so "a = 3#test" keeps "3#test" as its value.
     ///
     /// # Example
     /// When using "#" as an inline comment prefix, "a = 3 # test" will parse as a=3.
@@ -352,7 +308,6 @@ pub(crate) struct Parser<B> {
     config: Config,
     assignment_delimiters: AhoCorasick,
     comment_prefixes: AhoCorasick,
-    inline_comment_prefixes: AhoCorasick,
     lines: crate::lines::Lines<B>,
 }
 
@@ -360,11 +315,9 @@ impl<B> Parser<B> {
     pub fn new(buf: B, config: Config) -> Result<Self, ConfigError> {
         let assignment_delimiters = AhoCorasick::new(&config.assignment_delimiters)?;
         let comment_prefixes = AhoCorasick::new(&config.comment_prefixes)?;
-        let inline_comment_prefixes = AhoCorasick::new(&config.inline_comment_prefixes)?;
         Ok(Self {
             assignment_delimiters,
             comment_prefixes,
-            inline_comment_prefixes,
             lines: crate::lines::Lines::new(buf),
             config,
         })
@@ -385,105 +338,99 @@ where
         let Some((offset, line)) = line else {
             return Ok(None);
         };
+        // Spans below are byte ranges into `line`; this moves one to its place in the source.
+        let in_source = |span: Span| span.start + offset..span.end + offset;
+
         let mut span = compact_span(&line, 0..line.len());
-        let current_indent_level = span.start;
+        // Indentation counts characters, as configparser does, so lines indented with different
+        // whitespace compare by width rather than by encoded length.
+        let current_indent_level = line[..span.start].chars().count();
 
         let mut items: Vec<Spanned<Item>> = vec![];
 
-        let comment_pos = self
+        let comment_prefix_end = self
             .comment_prefixes
             .find(&line[span.clone()])
-            .map(|pos| pos.start());
+            .filter(|prefix| prefix.start() == 0)
+            .map(|prefix| prefix.end());
 
         if line[span.clone()].starts_with('[') {
             if line[span.clone()].ends_with(']') {
                 span.start += 1;
                 span.end -= 1;
-                let byte_span = to_byte_span(&line, span.clone()).add_offset(offset);
                 if !self.config.allow_brackets_in_section_name && line[span.clone()].contains(']') {
                     return Err(Error::Syntax(SyntaxError::InvalidSectionName {
-                        span: byte_span,
+                        span: in_source(span),
                     }));
                 }
                 state.current_section.clear();
                 state.option_name = None;
 
                 items.push(Spanned::new(
-                    byte_span,
+                    in_source(span.clone()),
                     Item::Section {
                         name: line[span].into(),
                     },
                 ));
             } else {
-                let byte_span = to_byte_span(&line, span.clone()).add_offset(offset);
                 return Err(Error::Syntax(SyntaxError::SectionNotClosed {
-                    span: byte_span,
+                    span: in_source(span),
                 }));
             }
-        } else if let Some(0) = comment_pos {
+        } else if let Some(prefix_end) = comment_prefix_end {
             // comment
-            span.start += 1;
-            let byte_span = to_byte_span(&line, span.clone()).add_offset(offset);
+            span.start += prefix_end;
             items.push(Spanned::new(
-                byte_span,
+                in_source(span.clone()),
                 Item::Comment {
                     text: line[span].into(),
                 },
             ));
         } else {
-            // find position of assignment delimiter (e.g. '=')
-            let assignment_delimiter_pos = self
-                .assignment_delimiters
-                .find(&line[span.clone()])
-                .map(|pos| pos.start());
+            // As in configparser, an inline comment starts at the first prefix that begins the
+            // line or follows whitespace, so a prefix inside a delimiter or value such as
+            // `http://` is text.
+            let text = &line[span.clone()];
+            let after_whitespace = text
+                .char_indices()
+                .filter(|(_, c)| c.is_whitespace())
+                .map(|(at, c)| at + c.len_utf8());
+            let inline_comment_prefix = std::iter::once(0).chain(after_whitespace).find_map(|at| {
+                self.config
+                    .inline_comment_prefixes
+                    .iter()
+                    .find(|prefix| text[at..].starts_with(*prefix))
+                    .map(|prefix| at..at + prefix.len())
+            });
 
-            // find position of inline comment
-            let inline_comment_pos = self
-                .inline_comment_prefixes
-                .find(&line[span.clone()])
-                .map(|pos| pos.start());
-
-            if let Some(comment_pos) = inline_comment_pos {
-                let comment_span = Span {
-                    start: span.start + comment_pos + 1,
-                    end: span.end,
-                };
-                let comment_span = compact_span(&line, comment_span);
-
+            if let Some(prefix) = inline_comment_prefix {
+                let comment_span = compact_span(&line, span.start + prefix.end..span.end);
                 let value = &line[comment_span.clone()];
-                let byte_span = to_byte_span(&line, comment_span).add_offset(offset);
 
-                span.end = span.start + comment_pos;
+                span = compact_span(&line, span.start..span.start + prefix.start);
                 items.push(Spanned::new(
-                    byte_span,
+                    in_source(comment_span),
                     Item::Comment { text: value.into() },
                 ));
             }
+
+            // Find the assignment delimiter (e.g. '=') only in the text before an inline comment,
+            // so a delimiter inside the comment cannot end the key past the end of the line.
+            let assignment_delimiter = self.assignment_delimiters.find(&line[span.clone()]);
 
             let is_empty = line.chars().all(char::is_whitespace);
 
             // check if continue
             let mut is_continue = false;
-            if let Some(ref _option_name) = state.option_name {
-                // if true {
-                //     dbg!(
-                //         !state.current_section.is_empty(),
-                //         assignment_delimiter_pos,
-                //         current_indent_level,
-                //         state.indent_level
-                //     );
-                // }
+            if state.option_name.is_some() {
                 is_continue =
                     !state.current_section.is_empty() && current_indent_level > state.indent_level;
 
                 if is_continue {
-                    let continuation_span = compact_span(&line, span.clone());
-                    let value = &line[continuation_span.clone()];
-
                     items.push(Spanned::new(
-                        to_byte_span(&line, continuation_span.clone()).add_offset(offset),
+                        in_source(span.clone()),
                         Item::ContinuationValue {
-                            value: value.into(),
+                            value: line[span.clone()].into(),
                         },
                     ));
                 }
@@ -492,7 +439,7 @@ where
             if is_empty {
                 if self.config.allow_empty_lines_in_values {
                     items.push(Spanned::new(
-                        to_byte_span(&line, span.clone()).add_offset(offset),
+                        in_source(span),
                         Item::ContinuationValue { value: line },
                     ));
                 } else {
@@ -500,9 +447,9 @@ where
                     state.option_name = None;
                 }
             } else if !is_continue {
-                let assignment_delimiter_pos = assignment_delimiter_pos.ok_or_else(|| {
+                let assignment_delimiter = assignment_delimiter.ok_or_else(|| {
                     Error::Syntax(SyntaxError::MissingAssignmentDelimiter {
-                        span: to_byte_span(&line, span.clone()).add_offset(offset),
+                        span: in_source(span.clone()),
                         assignment_delimiters: self
                             .config
                             .assignment_delimiters
@@ -512,27 +459,21 @@ where
                     })
                 })?;
 
-                let key_span = Span {
-                    start: span.start,
-                    end: span.start + assignment_delimiter_pos,
-                };
-                let key_span = compact_span(&line, key_span);
+                let key_span =
+                    compact_span(&line, span.start..span.start + assignment_delimiter.start());
                 let key = &line[key_span.clone()];
 
-                let value_span = Span {
-                    start: span.start + assignment_delimiter_pos + 1,
-                    end: span.end,
-                };
-                let value_span = compact_span(&line, value_span);
+                let value_span =
+                    compact_span(&line, span.start + assignment_delimiter.end()..span.end);
                 let value = &line[value_span.clone()];
 
                 if key.is_empty() {
                     return Err(Error::Syntax(SyntaxError::EmptyOptionName {
-                        span: to_byte_span(&line, key_span.clone()).add_offset(offset),
+                        span: in_source(key_span),
                     }));
                 }
 
-                state.indent_level = key_span.start;
+                state.indent_level = current_indent_level;
 
                 state.option_name = Some(key.to_string());
                 state
@@ -540,16 +481,10 @@ where
                     .insert(key.to_string(), vec![value.to_string()]);
 
                 items.push(Spanned::new(
-                    to_byte_span(&line, span).add_offset(offset),
+                    in_source(span),
                     Item::Value {
-                        key: Spanned::new(
-                            to_byte_span(&line, key_span).add_offset(offset),
-                            key.into(),
-                        ),
-                        value: Spanned::new(
-                            to_byte_span(&line, value_span).add_offset(offset),
-                            value.into(),
-                        ),
+                        key: Spanned::new(in_source(key_span), key.into()),
+                        value: Spanned::new(in_source(value_span), value.into()),
                     },
                 ));
             }
@@ -600,6 +535,55 @@ mod tests {
         let line = "####      ";
         let span = super::compact_span(line, 4..line.len());
         sim_assert_eq!(&line[span], "");
+
+        let line = "\u{3000}clé\u{a0}=\u{a0}";
+        let span = super::compact_span(line, 0..line.len());
+        sim_assert_eq!(&line[span], "clé\u{a0}=");
+    }
+
+    #[test]
+    fn non_ascii_comment_prefixes_split_on_byte_boundaries() -> eyre::Result<()> {
+        // U+FF1B FULLWIDTH SEMICOLON is three bytes long.
+        let source = indoc::indoc! {"
+            ；commentaire
+            [é]
+            clé = valeur ；remarque ✓
+        "};
+        let config = ParseConfig::default()
+            .with_comment_prefixes(["；"])
+            .with_inline_comment_prefixes(["；"]);
+        let mut parser = super::Parser::new(std::io::Cursor::new(source), config)?;
+        let mut state = super::ParseState::default();
+
+        // Each parsed text next to the source its span covers.
+        let mut texts = vec![];
+        while let Some(items) = super::Parse::parse_next(&mut parser, &mut state)? {
+            for Spanned { inner, span } in items {
+                match inner {
+                    super::Item::Comment { text } | super::Item::Section { name: text } => {
+                        texts.push((text, &source[span]));
+                    }
+                    super::Item::Value { key, value } => {
+                        texts.push((key.inner, &source[key.span]));
+                        texts.push((value.inner, &source[value.span]));
+                    }
+                    super::Item::ContinuationValue { value } => {
+                        texts.push((value, &source[span]));
+                    }
+                }
+            }
+        }
+        sim_assert_eq!(
+            texts,
+            vec![
+                ("commentaire".to_string(), "commentaire"),
+                ("é".to_string(), "é"),
+                ("remarque ✓".to_string(), "remarque ✓"),
+                ("clé".to_string(), "clé"),
+                ("valeur".to_string(), "valeur"),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

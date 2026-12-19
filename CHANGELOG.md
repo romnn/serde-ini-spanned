@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Spans are byte ranges into the source for any UTF-8 input.** Multi-byte text before a section
+  name, option name or value, multi-byte whitespace around them, CRLF line endings after a
+  multi-line value and multi-byte delimiters or comment prefixes no longer shift a span, so
+  diagnostics label the right text. A span is the contiguous source range a name or value was read
+  from: for a single-line value `&source[span]` is its text, and a multi-line value's span runs from
+  its first to its last non-blank line, keeping the line endings and continuation indentation that
+  its text drops.
+- **An inline comment prefix starts a comment only at the start of a line or after whitespace**, as
+  in configparser. With `#` as an inline comment prefix, `a = 3#4` keeps `3#4` as its value and a
+  prefix inside a delimiter or a URL stays text. `name # note = 1` is a line without an assignment,
+  reported as a syntax error instead of a panic.
 - **Breaking: diagnostics are codespan-reporting 0.13 types.** `Error::to_diagnostics` and the
   diagnostics `from_str` and `from_reader` collect now come from codespan-reporting 0.13.
 - **The crate lives in `crates/serde-ini-spanned`.** A `path` dependency on a checkout now points
