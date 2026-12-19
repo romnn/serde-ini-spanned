@@ -223,6 +223,9 @@ pub struct Config {
 
     /// Comment prefixes that denote inline comments.
     ///
+    /// As in configparser, a prefix starts a comment only at the start of a line or after
+    /// whitespace, so "a = 3#test" keeps "3#test" as its value.
+    ///
     /// # Example
     /// When using "#" as an inline comment prefix, "a = 3 # test" will parse as a=3.
     pub inline_comment_prefixes: Vec<&'static str>,
@@ -387,8 +390,20 @@ where
                 },
             ));
         } else {
-            // find the inline comment prefix
-            let inline_comment_prefix = self.inline_comment_prefixes.find(&line[span.clone()]);
+            // As in configparser, an inline comment starts at the first prefix that begins the
+            // line or follows whitespace, so a prefix inside a delimiter or value such as
+            // `http://` is text.
+            let text = &line[span.clone()];
+            let inline_comment_prefix = self
+                .inline_comment_prefixes
+                .find_overlapping_iter(text)
+                .filter(|prefix| {
+                    text[..prefix.start()]
+                        .chars()
+                        .next_back()
+                        .is_none_or(char::is_whitespace)
+                })
+                .min_by_key(aho_corasick::Match::start);
 
             if let Some(prefix) = inline_comment_prefix {
                 let comment_span = compact_span(&line, span.start + prefix.end()..span.end);
@@ -409,26 +424,15 @@ where
 
             // check if continue
             let mut is_continue = false;
-            if let Some(ref _option_name) = state.option_name {
-                // if true {
-                //     dbg!(
-                //         !state.current_section.is_empty(),
-                //         assignment_delimiter,
-                //         current_indent_level,
-                //         state.indent_level
-                //     );
-                // }
+            if state.option_name.is_some() {
                 is_continue =
                     !state.current_section.is_empty() && current_indent_level > state.indent_level;
 
                 if is_continue {
-                    let continuation_span = compact_span(&line, span.clone());
-                    let value = &line[continuation_span.clone()];
-
                     items.push(Spanned::new(
-                        in_source(continuation_span),
+                        in_source(span.clone()),
                         Item::ContinuationValue {
-                            value: value.into(),
+                            value: line[span.clone()].into(),
                         },
                     ));
                 }
@@ -540,31 +544,45 @@ mod tests {
     }
 
     #[test]
-    fn comment_spans_are_byte_ranges() -> eyre::Result<()> {
+    fn non_ascii_comment_prefixes_split_on_byte_boundaries() -> eyre::Result<()> {
+        // U+FF1B FULLWIDTH SEMICOLON is three bytes long.
         let source = indoc::indoc! {"
-            // clé = 1
+            ；commentaire
             [é]
-            clé = valeur // remarque ✓
+            clé = valeur ；remarque ✓
         "};
         let config = ParseConfig::default()
-            .with_comment_prefixes(["//"])
-            .with_inline_comment_prefixes(["//"]);
+            .with_comment_prefixes(["；"])
+            .with_inline_comment_prefixes(["；"]);
         let mut parser = super::Parser::new(std::io::Cursor::new(source), config)?;
         let mut state = super::ParseState::default();
 
-        let mut comments = vec![];
+        // Each parsed text next to the source its span covers.
+        let mut texts = vec![];
         while let Some(items) = super::Parse::parse_next(&mut parser, &mut state)? {
-            for item in items {
-                if let super::Item::Comment { text } = &item.inner {
-                    comments.push((text.clone(), &source[item.span]));
+            for Spanned { inner, span } in items {
+                match inner {
+                    super::Item::Comment { text } | super::Item::Section { name: text } => {
+                        texts.push((text, &source[span]));
+                    }
+                    super::Item::Value { key, value } => {
+                        texts.push((key.inner, &source[key.span]));
+                        texts.push((value.inner, &source[value.span]));
+                    }
+                    super::Item::ContinuationValue { value } => {
+                        texts.push((value, &source[span]));
+                    }
                 }
             }
         }
         sim_assert_eq!(
-            comments,
+            texts,
             vec![
-                (" clé = 1".to_string(), " clé = 1"),
+                ("commentaire".to_string(), "commentaire"),
+                ("é".to_string(), "é"),
                 ("remarque ✓".to_string(), "remarque ✓"),
+                ("clé".to_string(), "clé"),
+                ("valeur".to_string(), "valeur"),
             ]
         );
         Ok(())

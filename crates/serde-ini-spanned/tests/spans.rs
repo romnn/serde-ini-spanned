@@ -192,21 +192,70 @@ fn multi_byte_assignment_delimiters() -> eyre::Result<()> {
 }
 
 #[test]
-fn multi_byte_inline_comment_prefixes() -> eyre::Result<()> {
+fn inline_comment_prefixes_start_a_comment_only_after_whitespace() -> eyre::Result<()> {
+    // A prefix inside the delimiter is text, so the delimiter stays whole and the value is empty.
     let source = indoc::indoc! {"
         [s]
-        clé = valeur // remarque
+        clé ://
+    "};
+    let options = Options {
+        parser_config: ParseConfig::default()
+            .with_assignment_delimiters(["://"])
+            .with_inline_comment_prefixes(["//"]),
+        ..Options::default()
+    };
+    let config = parse(source, options)?;
+    let value = config
+        .get("s", "clé")
+        .ok_or_else(|| eyre::eyre!("no value"))?;
+    sim_assert_eq!(value.inner, "");
+    sim_assert_eq!(value.span, source.len() - 1..source.len() - 1);
+
+    // A prefix inside the value is text, and the one after whitespace starts the comment.
+    let source = indoc::indoc! {"
+        [s]
+        lien = http://site.fr // remarque
     "};
     let options = Options {
         parser_config: ParseConfig::default().with_inline_comment_prefixes(["//"]),
         ..Options::default()
     };
     let config = parse(source, options)?;
-
     sim_assert_eq!(
-        option_text(source, &config, "s", "clé")?,
-        ("s", "clé", "valeur")
+        option_text(source, &config, "s", "lien")?,
+        ("s", "lien", "http://site.fr")
     );
+    Ok(())
+}
+
+#[test]
+fn indentation_counts_characters() -> eyre::Result<()> {
+    // The second line is indented by one character of three bytes, less than the first line's
+    // two spaces, so it starts an option of its own rather than continuing the first.
+    let source = indoc::indoc! {"
+        [s]
+          a = 1
+        \u{3000}b = 2
+    "};
+    let config = parse(source, Options::default())?;
+
+    sim_assert_eq!(option_text(source, &config, "s", "a")?, ("s", "a", "1"));
+    sim_assert_eq!(option_text(source, &config, "s", "b")?, ("s", "b", "2"));
+    Ok(())
+}
+
+#[test]
+fn empty_value_at_the_end_without_a_newline() -> eyre::Result<()> {
+    let source = indoc::indoc! {"
+        [s]
+        clé ="};
+    let config = parse(source, Options::default())?;
+
+    let value = config
+        .get("s", "clé")
+        .ok_or_else(|| eyre::eyre!("no value"))?;
+    sim_assert_eq!(value.inner, "");
+    sim_assert_eq!(value.span, source.len()..source.len());
     Ok(())
 }
 
