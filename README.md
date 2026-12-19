@@ -38,8 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let port = config.get_int("server", "port")?.ok_or("no port")?;
     assert_eq!(port.inner, 8080);
-    // Each value keeps the byte range it was parsed from; non-ASCII text before it
-    // on its line still shifts the span (#3).
+    // Each value keeps the byte range of the source it was parsed from.
     assert_eq!(&ini[port.span], "8080");
     Ok(())
 }

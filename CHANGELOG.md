@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Spans are byte ranges into the source for any UTF-8 input.** Multi-byte text before a section
+  name, option name or value, multi-byte whitespace around them, CRLF line endings after a
+  multi-line value and multi-byte delimiters or comment prefixes no longer shift a span, so
+  `&source[span]` is the parsed text and diagnostics label it.
 - **Breaking: diagnostics are codespan-reporting 0.13 types.** `Error::to_diagnostics` and the
   diagnostics `from_str` and `from_reader` collect now come from codespan-reporting 0.13.
 - **The crate lives in `crates/serde-ini-spanned`.** A `path` dependency on a checkout now points

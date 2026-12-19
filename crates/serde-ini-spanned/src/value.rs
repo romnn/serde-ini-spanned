@@ -972,8 +972,10 @@ fn get_section<'a>(
 
 fn finalize_continuation_value(current_option: Option<&Spanned<String>>, section: &mut Section) {
     if let Some(current_value) = current_option.as_ref().and_then(|op| section.get_mut(*op)) {
-        // finalize previous
-        crate::parse::trim_trailing_whitespace(&mut current_value.inner, &mut current_value.span);
+        // Only the text drops the blank lines after a value; its span already ends at the last
+        // non-blank line.
+        let trimmed_len = current_value.inner.trim_end().len();
+        current_value.inner.truncate(trimmed_len);
     }
 }
 
@@ -1030,7 +1032,10 @@ pub fn from_reader<F: PartialEq + Copy>(
                     {
                         current_value.inner += "\n";
                         current_value.inner += &value;
-                        current_value.span.end = span.end;
+                        // A blank line has an empty span and adds no text to the value's span.
+                        if !span.is_empty() {
+                            current_value.span.end = span.end;
+                        }
                     }
                 }
                 Spanned {
