@@ -1,42 +1,67 @@
+//! The line-based INI parser and its errors.
+
 use crate::spanned::{Span, Spanned};
 use aho_corasick::AhoCorasick;
 use codespan_reporting::diagnostic::{Diagnostic, Label};
 use std::collections::HashMap;
 
+/// The delimiters between an option name and its value by default, as in configparser.
 pub const DEFAULT_ASSIGNMENT_DELIMITERS: [&str; 2] = ["=", ":"];
+/// The prefixes that start a full-line comment by default, as in configparser.
 pub const DEFAULT_COMMENT_PREFIXES: [&str; 2] = [";", "#"];
+/// The prefixes that start an inline comment by default: none, so a value keeps any `;` or `#`.
 pub const DEFAULT_INLINE_COMMENT_PREFIXES: [&str; 0] = [];
 
+/// An element of an INI line, as the parser yields it.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Item {
+    /// A section header such as `[name]`.
     Section {
+        /// The name between the brackets.
         name: String,
     },
+    /// A line that continues the value of the previous option.
     ContinuationValue {
+        /// The text of the line, without surrounding whitespace.
         value: String,
     },
+    /// An option assignment such as `name = value`.
     Value {
+        /// The option name.
         key: Spanned<String>,
+        /// The text after the assignment delimiter, without surrounding whitespace.
         value: Spanned<String>,
     },
+    /// A full-line or inline comment.
     Comment {
+        /// The text after the comment prefix.
         text: String,
     },
 }
 
+/// A line that is not valid INI.
 #[derive(thiserror::Error, Debug, Clone, Eq, PartialEq)]
 pub enum SyntaxError {
+    /// A section header lacks its closing `]`.
     SectionNotClosed {
+        /// The span of the header.
         span: Span,
     },
+    /// A section name contains `]`, which [`Config::allow_brackets_in_section_name`] forbids.
     InvalidSectionName {
+        /// The span of the section name.
         span: Span,
     },
+    /// An assignment has no option name before its delimiter.
     EmptyOptionName {
+        /// The empty span where the option name belongs.
         span: Span,
     },
+    /// A line is neither a section header, a comment, a continuation nor an assignment.
     MissingAssignmentDelimiter {
+        /// The span of the line.
         span: Span,
+        /// The delimiters the line lacks.
         assignment_delimiters: Vec<String>,
     },
 }
@@ -64,6 +89,7 @@ impl std::fmt::Display for SyntaxError {
 }
 
 impl SyntaxError {
+    /// Converts the error into a diagnostic that labels its span in the file `file_id`.
     pub fn to_diagnostics<F: Copy + PartialEq>(&self, file_id: F) -> Diagnostic<F> {
         match self {
             Self::SectionNotClosed { span } => Diagnostic::error()
@@ -102,23 +128,32 @@ impl SyntaxError {
     }
 }
 
+/// An invalid parser [`Config`].
 #[derive(thiserror::Error, Debug)]
 pub enum ConfigError {
+    /// The delimiters or comment prefixes cannot be built into a matcher.
     #[error(transparent)]
     Pattern(#[from] aho_corasick::BuildError),
 }
 
+/// An error that stops parsing.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
+    /// Reading the input failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The input is not valid INI.
     #[error("syntax error: {0}")]
     Syntax(#[from] SyntaxError),
+    /// The parser configuration is invalid.
     #[error("config error: {0}")]
     Config(#[from] ConfigError),
 }
 
 impl Error {
+    /// Converts the error into diagnostics for the file `file_id`.
+    ///
+    /// Only a syntax error points into the source, so I/O and configuration errors yield none.
     pub fn to_diagnostics<F: Copy + PartialEq>(&self, file_id: F) -> Vec<Diagnostic<F>> {
         match self {
             Self::Io(_) | Self::Config(_) => vec![],
@@ -141,6 +176,11 @@ pub(crate) fn trim_trailing_whitespace(value: &mut String, span: &mut Span) {
     *value = value.split_at(value.len() - count).0.to_string();
 }
 
+/// Narrows `span` to exclude the leading and trailing whitespace of `line` within it.
+///
+/// # Panics
+///
+/// Panics when `span` is out of bounds of `line` or does not fall on character boundaries.
 #[must_use]
 pub fn compact_span(line: &str, span: Span) -> Span {
     let Span { mut start, mut end } = span;
@@ -250,6 +290,7 @@ pub struct Config {
 }
 
 impl Config {
+    /// Replaces the [assignment delimiters](Self::assignment_delimiters).
     #[must_use]
     pub fn with_assignment_delimiters(
         mut self,
@@ -259,6 +300,7 @@ impl Config {
         self
     }
 
+    /// Replaces the [full-line comment prefixes](Self::comment_prefixes).
     #[must_use]
     pub fn with_comment_prefixes(
         mut self,
@@ -268,6 +310,7 @@ impl Config {
         self
     }
 
+    /// Replaces the [inline comment prefixes](Self::inline_comment_prefixes).
     #[must_use]
     pub fn with_inline_comment_prefixes(
         mut self,
@@ -277,12 +320,14 @@ impl Config {
         self
     }
 
+    /// Sets whether [empty lines may continue a value](Self::allow_empty_lines_in_values).
     #[must_use]
     pub fn empty_lines_in_values(mut self, enabled: bool) -> Self {
         self.allow_empty_lines_in_values = enabled;
         self
     }
 
+    /// Sets whether [section names may contain brackets](Self::allow_brackets_in_section_name).
     #[must_use]
     pub fn brackets_in_section_names(mut self, enabled: bool) -> Self {
         self.allow_brackets_in_section_name = enabled;
@@ -331,7 +376,10 @@ where
     B: std::io::BufRead,
 {
     // TODO: refactor this to be shorter and easier
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass classifies a line and updates the shared parse state for every line kind"
+    )]
     fn parse_next(&mut self, state: &mut ParseState) -> Result<Option<Vec<Spanned<Item>>>, Error> {
         let line = self.lines.next().transpose()?;
         let Some((offset, line)) = line else {
@@ -511,7 +559,6 @@ where
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines, clippy::unnecessary_wraps)]
 mod tests {
     use crate::{
         ParseConfig,
@@ -625,6 +672,10 @@ mod tests {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ports a CPython configparser test case assertion by assertion"
+    )]
     fn check_configparser_compat_basic(have: &mut Value) -> eyre::Result<()> {
         let expected_section_names = [
             "Foo Bar",
@@ -652,7 +703,6 @@ mod tests {
         .into_iter()
         .collect();
 
-        dbg!(&have.section("Spacey Bar From The Beginning"));
         sim_assert_eq!(
             &have.section("Spacey Bar From The Beginning").unwrap(),
             // .map(|value| value.clone().cleared_spans())
@@ -662,7 +712,6 @@ mod tests {
         );
 
         // test index trait
-        dbg!(&have.section("Spacey Bar From The Beginning"));
 
         sim_assert_eq!(
             &have.section("Spacey Bar From The Beginning").unwrap(),
@@ -1258,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn configparser_compat_default_case_sensitivity() -> eyre::Result<()> {
+    fn configparser_compat_default_case_sensitivity() {
         crate::tests::init();
 
         let config = Value::with_defaults(
@@ -1266,8 +1315,6 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-
-        dbg!(&config);
 
         sim_assert_eq!(
             config.defaults().get("Foo").deref_inner(),
@@ -1286,11 +1333,10 @@ mod tests {
             Some("Bar"),
             "could not locate option, expecting case-insensitive defaults",
         );
-        Ok(())
     }
 
     #[test]
-    fn configparser_compat_parse_errors() -> eyre::Result<()> {
+    fn configparser_compat_parse_errors() {
         crate::tests::init();
 
         let config = indoc::formatdoc!(
@@ -1349,12 +1395,10 @@ mod tests {
         // with open(tricky, encoding='utf-8') as f:
         //     e = self.parse_error(cf, error, f)
         // self.assertEqual(e.args, expected)
-
-        Ok(())
     }
 
     #[test]
-    fn configparser_compat_query_errors() -> eyre::Result<()> {
+    fn configparser_compat_query_errors() {
         crate::tests::init();
 
         let mut config = Value::default();
@@ -1390,8 +1434,6 @@ mod tests {
                 .err(),
             None,
         );
-
-        Ok(())
     }
 
     #[test]
@@ -1616,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn configparser_compat_clear() -> eyre::Result<()> {
+    fn configparser_compat_clear() {
         crate::tests::init();
 
         let mut config = Value::default();
@@ -1656,10 +1698,13 @@ mod tests {
                 .collect::<Vec<&str>>(),
             vec!["foo"]
         );
-        Ok(())
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ports a CPython configparser test case assertion by assertion"
+    )]
     fn configparser_compat_setitem() -> eyre::Result<()> {
         crate::tests::init();
 
@@ -1822,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn configparser_compat_invalid_multiline_value() -> eyre::Result<()> {
+    fn configparser_compat_invalid_multiline_value() {
         crate::tests::init();
 
         let config = indoc::formatdoc!(
@@ -1848,7 +1893,6 @@ mod tests {
         //     config.section("DEFAULT").unwrap().get("test").deref_inner(),
         //     Some("test")
         // );
-        Ok(())
     }
 
     #[test]
@@ -1968,25 +2012,8 @@ mod tests {
         Ok(())
     }
 
-    #[ignore = "allow non-string values"]
-    #[test]
-    fn configparser_compat_set_nonstring_types() -> eyre::Result<()> {
-        crate::tests::init();
-
-        let mut config = Value::default();
-        config.add_section("non-string".into(), []);
-        config.set("non-string", "int".into(), "1".into())?;
-        todo!("support for different value types similar to serde_json");
-        // config.set("non-string", "list", vec![0, 1, 1, 2, 3, 5, 8, 13]);
-        // // config.set("non-string", "dict", {'pi': 3.14159});
-        // sim_assert_eq!(config.get("non-string", "int"), Some(1));
-        // sim_assert_eq!(config.get("non-string", "list"), Some(vec![0, 1, 1, 2, 3, 5, 8, 13]));
-        // // sim_assert_eq!(config.get("non-string", "dict"), {'pi': 3.14159});
-        // config.add_section(123);
-        // config.set(123, "this is sick", True);
-        // sim_assert_eq!(config.get(123, "this is sick"), True);
-        // Ok(())
-    }
+    // CPython's `test_set_nonstring_types` is not ported because values are always strings.
+    // TODO: support non-string values, similar to `serde_json::Value`.
 
     #[test]
     fn configparser_compat_parse_cfgparser_1() -> eyre::Result<()> {
@@ -2050,6 +2077,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ports a CPython configparser test case assertion by assertion"
+    )]
     fn configparser_compat_parse_cfgparser_3() -> eyre::Result<()> {
         crate::tests::init();
 
@@ -2329,7 +2360,6 @@ mod tests {
         "};
 
         let have = parse(config, Options::default()).0?;
-        dbg!(&have);
         let mut expected = Value::with_defaults([].into_iter().collect());
         expected.add_section(
             Spanned::from("options.packages.find"),

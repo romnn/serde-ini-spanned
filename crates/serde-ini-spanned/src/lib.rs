@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
 pub mod diagnostics;
@@ -11,7 +12,7 @@ pub use spanned::{DerefInner, Span, Spanned};
 pub use value::{Options, Section, SectionProxy, SectionProxyMut, Value, from_reader, from_str};
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use crate::{
         SectionProxy, Spanned,
         value::{Options, Value},

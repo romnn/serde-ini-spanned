@@ -1,7 +1,12 @@
+//! Helpers for [`codespan_reporting`] diagnostics.
+
 use codespan_reporting::diagnostic::{Diagnostic, Severity};
 
+/// Severity helpers for a [`Diagnostic`].
 pub trait DiagnosticExt {
+    /// Returns whether the diagnostic is a [`Severity::Bug`] or a [`Severity::Error`].
     fn is_error(&self) -> bool;
+    /// Creates an error diagnostic in strict mode and a warning otherwise.
     fn warning_or_error(strict: bool) -> Self;
 }
 
