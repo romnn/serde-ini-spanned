@@ -74,15 +74,11 @@ pub mod tests {
         if let Err(ref err) = config {
             diagnostics.extend(err.to_diagnostics(file_id));
         }
-        let diagnostic_config = term::Config {
-            styles: term::Styles::with_blue(term::termcolor::Color::Blue),
-            ..term::Config::default()
-        };
         // The test harness captures only what goes through `eprintln!`, not termcolor's own stderr
         // stream (https://github.com/BurntSushi/termcolor/issues/51), so render into a buffer.
         let mut buffer = term::termcolor::Buffer::ansi();
         for diagnostic in &diagnostics {
-            term::emit(&mut buffer, &diagnostic_config, &files, diagnostic)
+            term::emit_to_write_style(&mut buffer, &term::Config::default(), &files, diagnostic)
                 .expect("emit diagnostic");
         }
         eprintln!("{}", String::from_utf8_lossy(buffer.as_slice()));
