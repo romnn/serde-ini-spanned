@@ -1,45 +1,14 @@
-[package]
-name = "serde-ini-spanned"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.0.2"
 edition = "2024"
-
-publish = true
 authors = ["romnn <contact@romnn.com>"]
-description = "INI configuration file deserialization similar to Python's configparser"
-license-file = "LICENSE"
+license = "MIT"
 readme = "README.md"
-homepage = "https://github.com/romnn/serde-ini-spanned"
-documentation = "https://docs.rs/serde-ini-spanned"
 repository = "https://github.com/romnn/serde-ini-spanned"
-categories = ["encoding", "parser-implementations"]
-keywords = [
-  "parser",
-  "ini",
-  "cfg",
-  "serde"
-]
-exclude = [
-  ".typos.toml",
-  ".ignore",
-  ".bumpversion.toml",
-  ".cargo/",
-  "taskfile.yaml",
-  "mise.toml",
-  "mise.lock",
-  "cooldown.toml",
-  "clippy.toml",
-  "experiments/",
-  "test-data",
-  "tests",
-]
-
-[lib]
-crate-type = ["cdylib", "lib"]
-
-[lints]
-workspace = true
-
-[workspace]
 
 [workspace.metadata.cargo-fc]
 install_missing_targets = true
@@ -50,6 +19,10 @@ targets = [
   "x86_64-pc-windows-gnu",
   "aarch64-apple-darwin",
 ]
+
+[workspace.metadata.cargo-fc.subcommands.lint]
+# A warning on any target fails the lint run, while builds and tests keep warnings as warnings.
+pedantic = true
 
 # Audit dependencies over union feature sets instead of the full combination
 # matrix, so feature-gated dependencies are still reachable.
@@ -71,38 +44,14 @@ panic = "deny"
 unreachable = "deny"
 unimplemented = "deny"
 todo = "deny"
+dbg_macro = "deny"
 indexing_slicing = "deny"
 missing_errors_doc = "warn"
 await_holding_lock = "deny"
+self_named_module_files = "deny" # a module with submodules lives in foo/mod.rs, never foo.rs + foo/
 allow_attributes_without_reason = "deny" # every #[allow] must carry reason = "..."
 
 # Allowed
 map_unwrap_or = "allow"
 assigning_clones = "allow"
 struct_excessive_bools = "allow"
-
-[dependencies]
-serde = "1"
-thiserror = "2"
-indexmap = { version = "2", features = ["serde"] }
-
-# manual parsing
-aho-corasick = "1"
-
-# diagnostics
-codespan-reporting = "0"
-
-# # optional: pest parser
-# pest = "2"
-# pest_derive = "2"
-# # optional: nom parser
-# nom = "7"
-
-[dev-dependencies]
-color-eyre = "0"
-similar-asserts = "1"
-indoc = "2"
-unindent = "0"
-
-# pest-test = "0"
-# pest-test-gen = "0"
