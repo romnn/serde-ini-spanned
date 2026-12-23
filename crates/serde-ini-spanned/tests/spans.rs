@@ -413,3 +413,22 @@ fn duplicate_option_diagnostics_label_both_keys() -> eyre::Result<()> {
     );
     Ok(())
 }
+
+/// A line can end in `\r` alone, as in files of old Mac programs, also next to other endings.
+#[test]
+fn carriage_return_ends_a_line() -> eyre::Result<()> {
+    let source = indoc::indoc! {"
+        [sé]\r# note\rclé = un\r  deux\r\r
+        autre = ü
+    "};
+    let config = parse(source, Options::default())?;
+    sim_assert_eq!(
+        option_text(source, &config, "sé", "clé")?,
+        ("sé", "clé", "un\r  deux")
+    );
+    sim_assert_eq!(
+        option_text(source, &config, "sé", "autre")?,
+        ("sé", "autre", "ü")
+    );
+    Ok(())
+}
