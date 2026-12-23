@@ -6,14 +6,19 @@ use similar_asserts::assert_eq as sim_assert_eq;
 
 /// Returns the lines in the value of the option `k` in the section `s`.
 fn value(source: &str, parser_config: ParseConfig) -> eyre::Result<Vec<String>> {
+    value_of("k", source, parser_config)
+}
+
+/// Returns the lines in the value of `option` in the section `s`.
+fn value_of(option: &str, source: &str, parser_config: ParseConfig) -> eyre::Result<Vec<String>> {
     let options = Options {
         parser_config,
         ..Options::default()
     };
     let config = from_str(source, options, 0, &mut vec![])?;
     let value = config
-        .get("s", "k")
-        .ok_or_else(|| eyre::eyre!("no option `k`"))?;
+        .get("s", option)
+        .ok_or_else(|| eyre::eyre!("no option `{option}`"))?;
     Ok(value.inner.split('\n').map(str::to_string).collect())
 }
 
@@ -66,17 +71,32 @@ fn bracketed_line_in_a_value_is_no_section() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Without empty lines in values, a blank line ends the value.
+/// Without empty lines in values, a line without text ends the value, and an option can follow at
+/// any indentation.
 #[test]
-fn blank_line_ends_a_value_when_configured() -> eyre::Result<()> {
-    let source = indoc::indoc! {"
-        [s]
-        k = one
-
-          two = 2
-    "};
+fn line_without_text_ends_a_value_when_configured() -> eyre::Result<()> {
     let config = ParseConfig::default().empty_lines_in_values(false);
-    sim_assert_eq!(value(source, config)?, ["one"]);
+    for separator in ["", "# note"] {
+        let source = indoc::formatdoc! {"
+            [s]
+            k = one
+            {separator}
+              l = two
+        "};
+        sim_assert_eq!(value(&source, config.clone())?, ["one"]);
+        sim_assert_eq!(value_of("l", &source, config.clone())?, ["two"]);
+    }
+    Ok(())
+}
+
+/// Text after the closing bracket of a section header is ignored.
+#[test]
+fn text_after_a_section_header_is_ignored() -> eyre::Result<()> {
+    let source = indoc::indoc! {"
+        [s] ; production
+        k = v
+    "};
+    sim_assert_eq!(value(source, ParseConfig::default())?, ["v"]);
     Ok(())
 }
 

@@ -16,8 +16,10 @@
 - **A line is classified in the order of configparser.** Inside a multi-line value, an indented
   `[skip ci]` is text instead of a section header, a whitespace-only line is one blank line instead
   of two, and a line that holds only an inline comment adds nothing.
-- **The first configured delimiter wins where several match.** With `["=>", "="]`, `key => value`
-  reads as `value` instead of `> value`.
+- **Text after a section header is ignored**, as in configparser: `[server] ; production` is the
+  section `server` instead of a syntax error. `[]` has no name, so it is no section header anymore.
+- **The configured order decides between delimiters that start at the same place.** With
+  `["=>", "="]`, `key => value` reads as `value` instead of `> value`.
 - **Parsing prints nothing.** Debug lines such as `=> section: name` used to go to stdout.
 - **Breaking: diagnostics are codespan-reporting 0.13 types.** `Error::to_diagnostics` and the
   diagnostics `from_str` and `from_reader` collect now come from codespan-reporting 0.13.

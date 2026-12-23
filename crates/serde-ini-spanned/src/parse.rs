@@ -305,7 +305,6 @@ impl Default for Config {
 pub(crate) struct Parser<B> {
     config: Config,
     assignment_delimiters: AhoCorasick,
-    comment_prefixes: AhoCorasick,
     lines: crate::lines::Lines<B>,
 }
 
@@ -313,16 +312,11 @@ impl<B> Parser<B> {
     pub fn new(buf: B, config: Config) -> Result<Self, ConfigError> {
         // As in configparser, the first match in the line wins, and the configured order decides
         // between matches at the same place, such as `=>` and `=`.
-        let matcher = |patterns: &[&str]| {
-            AhoCorasick::builder()
-                .match_kind(MatchKind::LeftmostFirst)
-                .build(patterns)
-        };
-        let assignment_delimiters = matcher(&config.assignment_delimiters)?;
-        let comment_prefixes = matcher(&config.comment_prefixes)?;
+        let assignment_delimiters = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostFirst)
+            .build(&config.assignment_delimiters)?;
         Ok(Self {
             assignment_delimiters,
-            comment_prefixes,
             lines: crate::lines::Lines::new(buf),
             config,
         })
@@ -331,21 +325,19 @@ impl<B> Parser<B> {
 
 /// Where a comment is in its line.
 struct Comment {
-    /// The start of the comment prefix.
-    prefix: usize,
-    /// The text after the comment prefix.
-    text: Span,
+    prefix_start: usize,
+    text_span: Span,
 }
 
 impl<B> Parser<B> {
     /// Finds the comment in the text that `span` covers in `line`.
     fn find_comment(&self, line: &str, span: Span) -> Option<Comment> {
         let text = &line[span.clone()];
-        let full_line_prefix = self.comment_prefixes.find(text);
-        if let Some(prefix) = full_line_prefix.filter(|prefix| prefix.start() == 0) {
+        let mut full_line_prefixes = self.config.comment_prefixes.iter().copied();
+        if let Some(prefix) = full_line_prefixes.find(|prefix| text.starts_with(prefix)) {
             return Some(Comment {
-                prefix: span.start,
-                text: span.start + prefix.end()..span.end,
+                prefix_start: span.start,
+                text_span: span.start + prefix.len()..span.end,
             });
         }
 
@@ -356,12 +348,12 @@ impl<B> Parser<B> {
             .filter(|(_, c)| c.is_whitespace())
             .map(|(at, c)| at + c.len_utf8());
         std::iter::once(0).chain(after_whitespace).find_map(|at| {
-            let prefixes = &mut self.config.inline_comment_prefixes.iter();
-            let prefix = prefixes.find(|prefix| text[at..].starts_with(**prefix))?;
+            let mut prefixes = self.config.inline_comment_prefixes.iter().copied();
+            let prefix = prefixes.find(|prefix| text[at..].starts_with(prefix))?;
             let prefix_start = span.start + at;
             Some(Comment {
-                prefix: prefix_start,
-                text: compact_span(line, prefix_start + prefix.len()..span.end),
+                prefix_start,
+                text_span: compact_span(line, prefix_start + prefix.len()..span.end),
             })
         })
     }
@@ -392,18 +384,22 @@ where
         // Comment
         let comment = self.find_comment(&line, span.clone());
         let has_comment = comment.is_some();
-        if let Some(Comment { prefix, text }) = comment {
+        if let Some(Comment {
+            prefix_start,
+            text_span,
+        }) = comment
+        {
             items.push(Spanned::new(
-                in_source(text.clone()),
+                in_source(text_span.clone()),
                 Item::Comment {
-                    text: line[text].into(),
+                    text: line[text_span].into(),
                 },
             ));
-            span = compact_span(&line, span.start..prefix);
+            span = compact_span(&line, span.start..prefix_start);
         }
         let text = &line[span.clone()];
 
-        // Blank line
+        // Nothing left: a blank line or only a comment
         if text.is_empty() {
             if !self.config.allow_empty_lines_in_values {
                 state.option_indent_level = None;
@@ -430,14 +426,16 @@ where
             return Ok(Some(items));
         }
 
-        // Section header
-        if text.starts_with('[') {
-            if !text.ends_with(']') {
+        // Section header, which has a name as in configparser: `[]` is none
+        let name_end = text.rfind(']');
+        if text.starts_with('[') && name_end != Some(1) {
+            // As in configparser, text after the last `]` is ignored.
+            let Some(name_end) = name_end else {
                 return Err(Error::Syntax(SyntaxError::SectionNotClosed {
                     span: in_source(span),
                 }));
-            }
-            let name_span = span.start + 1..span.end - 1;
+            };
+            let name_span = span.start + 1..span.start + name_end;
             let name = &line[name_span.clone()];
             if !self.config.allow_brackets_in_section_name && name.contains(']') {
                 return Err(Error::Syntax(SyntaxError::InvalidSectionName {
@@ -540,6 +538,8 @@ mod tests {
             ；commentaire
             [é]
             clé = valeur ；remarque ✓
+
+              suite ✓
         "};
         let config = ParseConfig::default()
             .with_comment_prefixes(["；"])
@@ -573,6 +573,8 @@ mod tests {
                 ("remarque ✓".to_string(), "remarque ✓"),
                 ("clé".to_string(), "clé"),
                 ("valeur".to_string(), "valeur"),
+                (String::new(), ""),
+                ("suite ✓".to_string(), "suite ✓"),
             ]
         );
         Ok(())
