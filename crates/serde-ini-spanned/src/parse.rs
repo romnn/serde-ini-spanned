@@ -1,9 +1,8 @@
 //! The line-based INI parser and its errors.
 
 use crate::spanned::{Span, Spanned};
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, MatchKind};
 use codespan_reporting::diagnostic::{Diagnostic, Label};
-use std::collections::HashMap;
 
 /// The delimiters between an option name and its value by default, as in configparser.
 pub const DEFAULT_ASSIGNMENT_DELIMITERS: [&str; 2] = ["=", ":"];
@@ -183,9 +182,8 @@ pub fn compact_span(line: &str, span: Span) -> Span {
 
 #[derive(Debug, Default)]
 pub(crate) struct ParseState {
-    current_section: HashMap<String, Vec<String>>,
-    option_name: Option<String>,
-    indent_level: usize,
+    /// The indentation of the option whose value the next line can continue.
+    option_indent_level: Option<usize>,
 }
 
 /// INI parser config.
@@ -313,8 +311,15 @@ pub(crate) struct Parser<B> {
 
 impl<B> Parser<B> {
     pub fn new(buf: B, config: Config) -> Result<Self, ConfigError> {
-        let assignment_delimiters = AhoCorasick::new(&config.assignment_delimiters)?;
-        let comment_prefixes = AhoCorasick::new(&config.comment_prefixes)?;
+        // As in configparser, the first match in the line wins, and the configured order decides
+        // between matches at the same place, such as `=>` and `=`.
+        let matcher = |patterns: &[&str]| {
+            AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostFirst)
+                .build(patterns)
+        };
+        let assignment_delimiters = matcher(&config.assignment_delimiters)?;
+        let comment_prefixes = matcher(&config.comment_prefixes)?;
         Ok(Self {
             assignment_delimiters,
             comment_prefixes,
@@ -324,15 +329,51 @@ impl<B> Parser<B> {
     }
 }
 
+/// Where a comment is in its line.
+struct Comment {
+    /// The start of the comment prefix.
+    prefix: usize,
+    /// The text after the comment prefix.
+    text: Span,
+}
+
+impl<B> Parser<B> {
+    /// Finds the comment in the text that `span` covers in `line`.
+    fn find_comment(&self, line: &str, span: Span) -> Option<Comment> {
+        let text = &line[span.clone()];
+        let full_line_prefix = self.comment_prefixes.find(text);
+        if let Some(prefix) = full_line_prefix.filter(|prefix| prefix.start() == 0) {
+            return Some(Comment {
+                prefix: span.start,
+                text: span.start + prefix.end()..span.end,
+            });
+        }
+
+        // As in configparser, an inline comment starts at the first prefix that begins the line or
+        // follows whitespace, so a prefix inside a delimiter or value such as `http://` is text.
+        let after_whitespace = text
+            .char_indices()
+            .filter(|(_, c)| c.is_whitespace())
+            .map(|(at, c)| at + c.len_utf8());
+        std::iter::once(0).chain(after_whitespace).find_map(|at| {
+            let prefixes = &mut self.config.inline_comment_prefixes.iter();
+            let prefix = prefixes.find(|prefix| text[at..].starts_with(**prefix))?;
+            let prefix_start = span.start + at;
+            Some(Comment {
+                prefix: prefix_start,
+                text: compact_span(line, prefix_start + prefix.len()..span.end),
+            })
+        })
+    }
+}
+
 impl<B> Parse for Parser<B>
 where
     B: std::io::BufRead,
 {
-    // TODO: refactor this to be shorter and easier
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one pass classifies a line and updates the shared parse state for every line kind"
-    )]
+    /// Classifies the next line in the order of configparser: a comment is taken off first, then
+    /// the rest is a blank line, a continuation of the value before it, a section header or an
+    /// assignment.
     fn parse_next(&mut self, state: &mut ParseState) -> Result<Option<Vec<Spanned<Item>>>, Error> {
         let line = self.lines.next().transpose()?;
         let Some((offset, line)) = line else {
@@ -344,151 +385,102 @@ where
         let mut span = compact_span(&line, 0..line.len());
         // Indentation counts characters, as configparser does, so lines indented with different
         // whitespace compare by width rather than by encoded length.
-        let current_indent_level = line[..span.start].chars().count();
+        let indent_level = line[..span.start].chars().count();
 
         let mut items: Vec<Spanned<Item>> = vec![];
 
-        let comment_prefix_end = self
-            .comment_prefixes
-            .find(&line[span.clone()])
-            .filter(|prefix| prefix.start() == 0)
-            .map(|prefix| prefix.end());
+        // Comment
+        let comment = self.find_comment(&line, span.clone());
+        let has_comment = comment.is_some();
+        if let Some(Comment { prefix, text }) = comment {
+            items.push(Spanned::new(
+                in_source(text.clone()),
+                Item::Comment {
+                    text: line[text].into(),
+                },
+            ));
+            span = compact_span(&line, span.start..prefix);
+        }
+        let text = &line[span.clone()];
 
-        if line[span.clone()].starts_with('[') {
-            if line[span.clone()].ends_with(']') {
-                span.start += 1;
-                span.end -= 1;
-                if !self.config.allow_brackets_in_section_name && line[span.clone()].contains(']') {
-                    return Err(Error::Syntax(SyntaxError::InvalidSectionName {
-                        span: in_source(span),
-                    }));
-                }
-                state.current_section.clear();
-                state.option_name = None;
-
+        // Blank line
+        if text.is_empty() {
+            if !self.config.allow_empty_lines_in_values {
+                state.option_indent_level = None;
+            } else if !has_comment {
                 items.push(Spanned::new(
-                    in_source(span.clone()),
-                    Item::Section {
-                        name: line[span].into(),
+                    in_source(span),
+                    Item::ContinuationValue {
+                        value: String::new(),
                     },
                 ));
-            } else {
+            }
+            return Ok(Some(items));
+        }
+
+        // Continuation
+        if state
+            .option_indent_level
+            .is_some_and(|option_indent_level| indent_level > option_indent_level)
+        {
+            items.push(Spanned::new(
+                in_source(span.clone()),
+                Item::ContinuationValue { value: text.into() },
+            ));
+            return Ok(Some(items));
+        }
+
+        // Section header
+        if text.starts_with('[') {
+            if !text.ends_with(']') {
                 return Err(Error::Syntax(SyntaxError::SectionNotClosed {
                     span: in_source(span),
                 }));
             }
-        } else if let Some(prefix_end) = comment_prefix_end {
-            // comment
-            span.start += prefix_end;
+            let name_span = span.start + 1..span.end - 1;
+            let name = &line[name_span.clone()];
+            if !self.config.allow_brackets_in_section_name && name.contains(']') {
+                return Err(Error::Syntax(SyntaxError::InvalidSectionName {
+                    span: in_source(name_span),
+                }));
+            }
+            state.option_indent_level = None;
             items.push(Spanned::new(
-                in_source(span.clone()),
-                Item::Comment {
-                    text: line[span].into(),
-                },
+                in_source(name_span),
+                Item::Section { name: name.into() },
             ));
-        } else {
-            // As in configparser, an inline comment starts at the first prefix that begins the
-            // line or follows whitespace, so a prefix inside a delimiter or value such as
-            // `http://` is text.
-            let text = &line[span.clone()];
-            let after_whitespace = text
-                .char_indices()
-                .filter(|(_, c)| c.is_whitespace())
-                .map(|(at, c)| at + c.len_utf8());
-            let inline_comment_prefix = std::iter::once(0).chain(after_whitespace).find_map(|at| {
-                self.config
-                    .inline_comment_prefixes
-                    .iter()
-                    .find(|prefix| text[at..].starts_with(*prefix))
-                    .map(|prefix| at..at + prefix.len())
-            });
-
-            if let Some(prefix) = inline_comment_prefix {
-                let comment_span = compact_span(&line, span.start + prefix.end..span.end);
-                let value = &line[comment_span.clone()];
-
-                span = compact_span(&line, span.start..span.start + prefix.start);
-                items.push(Spanned::new(
-                    in_source(comment_span),
-                    Item::Comment { text: value.into() },
-                ));
-            }
-
-            // Find the assignment delimiter (e.g. '=') only in the text before an inline comment,
-            // so a delimiter inside the comment cannot end the key past the end of the line.
-            let assignment_delimiter = self.assignment_delimiters.find(&line[span.clone()]);
-
-            let is_empty = line.chars().all(char::is_whitespace);
-
-            // check if continue
-            let mut is_continue = false;
-            if state.option_name.is_some() {
-                is_continue =
-                    !state.current_section.is_empty() && current_indent_level > state.indent_level;
-
-                if is_continue {
-                    items.push(Spanned::new(
-                        in_source(span.clone()),
-                        Item::ContinuationValue {
-                            value: line[span.clone()].into(),
-                        },
-                    ));
-                }
-            }
-
-            if is_empty {
-                if self.config.allow_empty_lines_in_values {
-                    items.push(Spanned::new(
-                        in_source(span),
-                        Item::ContinuationValue { value: line },
-                    ));
-                } else {
-                    // reset current option
-                    state.option_name = None;
-                }
-            } else if !is_continue {
-                let assignment_delimiter = assignment_delimiter.ok_or_else(|| {
-                    Error::Syntax(SyntaxError::MissingAssignmentDelimiter {
-                        span: in_source(span.clone()),
-                        assignment_delimiters: self
-                            .config
-                            .assignment_delimiters
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect(),
-                    })
-                })?;
-
-                let key_span =
-                    compact_span(&line, span.start..span.start + assignment_delimiter.start());
-                let key = &line[key_span.clone()];
-
-                let value_span =
-                    compact_span(&line, span.start + assignment_delimiter.end()..span.end);
-                let value = &line[value_span.clone()];
-
-                if key.is_empty() {
-                    return Err(Error::Syntax(SyntaxError::EmptyOptionName {
-                        span: in_source(key_span),
-                    }));
-                }
-
-                state.indent_level = current_indent_level;
-
-                state.option_name = Some(key.to_string());
-                state
-                    .current_section
-                    .insert(key.to_string(), vec![value.to_string()]);
-
-                items.push(Spanned::new(
-                    in_source(span),
-                    Item::Value {
-                        key: Spanned::new(in_source(key_span), key.into()),
-                        value: Spanned::new(in_source(value_span), value.into()),
-                    },
-                ));
-            }
+            return Ok(Some(items));
         }
+
+        // Assignment
+        let assignment_delimiter = self.assignment_delimiters.find(text).ok_or_else(|| {
+            Error::Syntax(SyntaxError::MissingAssignmentDelimiter {
+                span: in_source(span.clone()),
+                assignment_delimiters: self
+                    .config
+                    .assignment_delimiters
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+        })?;
+        let key_span = compact_span(&line, span.start..span.start + assignment_delimiter.start());
+        let key = &line[key_span.clone()];
+        let value_span = compact_span(&line, span.start + assignment_delimiter.end()..span.end);
+        let value = &line[value_span.clone()];
+        if key.is_empty() {
+            return Err(Error::Syntax(SyntaxError::EmptyOptionName {
+                span: in_source(key_span),
+            }));
+        }
+        state.option_indent_level = Some(indent_level);
+        items.push(Spanned::new(
+            in_source(span),
+            Item::Value {
+                key: Spanned::new(in_source(key_span), key.into()),
+                value: Spanned::new(in_source(value_span), value.into()),
+            },
+        ));
         Ok(Some(items))
     }
 }

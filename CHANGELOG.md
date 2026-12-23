@@ -13,6 +13,12 @@
   in configparser. With `#` as an inline comment prefix, `a = 3#4` keeps `3#4` as its value and a
   prefix inside a delimiter or a URL stays text. `name # note = 1` is a line without an assignment,
   reported as a syntax error instead of a panic.
+- **A line is classified in the order of configparser.** Inside a multi-line value, an indented
+  `[skip ci]` is text instead of a section header, a whitespace-only line is one blank line instead
+  of two, and a line that holds only an inline comment adds nothing.
+- **The first configured delimiter wins where several match.** With `["=>", "="]`, `key => value`
+  reads as `value` instead of `> value`.
+- **Parsing prints nothing.** Debug lines such as `=> section: name` used to go to stdout.
 - **Breaking: diagnostics are codespan-reporting 0.13 types.** `Error::to_diagnostics` and the
   diagnostics `from_str` and `from_reader` collect now come from codespan-reporting 0.13.
 - **The crate lives in `crates/serde-ini-spanned`.** A `path` dependency on a checkout now points
