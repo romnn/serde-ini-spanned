@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "serde-ini-spanned"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "codespan-reporting",

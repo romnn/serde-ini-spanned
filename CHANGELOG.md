@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0
 
 - **Spans are byte ranges into the source for any UTF-8 input.** Multi-byte text before a section
   name, option name or value, multi-byte whitespace around them, CRLF line endings after a
