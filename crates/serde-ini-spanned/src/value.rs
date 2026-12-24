@@ -495,11 +495,9 @@ impl std::ops::IndexMut<&str> for SectionProxyMut<'_> {
 }
 
 impl<'a> SectionProxyMut<'a> {
-    /// Returns the options of the section for direct modification.
-    ///
-    /// A name inserted here is not lowercased, and lookups miss it unless it already is.
-    pub fn section_mut(&mut self) -> &mut RawSection {
-        &mut self.section.inner
+    /// Returns the section for modification, without the options it inherits.
+    pub fn section_mut(&mut self) -> &mut Section {
+        self.section
     }
 
     /// Replaces the whole section, its name included.
@@ -515,7 +513,7 @@ impl<'a> SectionProxyMut<'a> {
     where
         R: std::ops::RangeBounds<usize>,
     {
-        self.section_mut().drain(range)
+        self.section.drain(range)
     }
 
     /// Sets option `key`, lowercasing its name, and returns the value it replaces.
@@ -531,8 +529,7 @@ impl<'a> SectionProxyMut<'a> {
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
     {
-        let key: String = key.lowercase();
-        self.section_mut().get_mut(&key)
+        self.section.get_mut(key)
     }
 
     /// Like [`Self::get_mut`], but consumes the proxy, so the reference lives as long as the
@@ -541,8 +538,7 @@ impl<'a> SectionProxyMut<'a> {
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
     {
-        let key: String = key.lowercase();
-        self.section.get_mut(&key)
+        self.section.get_mut(key)
     }
 
     /// Removes option `key` from the section, matched case-insensitively, and returns its value.
@@ -553,8 +549,7 @@ impl<'a> SectionProxyMut<'a> {
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
     {
-        let key: String = key.lowercase();
-        self.section_mut().shift_remove(&key)
+        self.section.remove_option(key)
     }
 }
 
@@ -1056,9 +1051,10 @@ pub fn from_reader<F: PartialEq + Copy>(
                             .with_message(format!("duplicate option `{key}`"))
                             .with_labels(vec![
                                 Label::primary(file_id, key.span.clone())
-                                    .with_message(format!("second use of option `{key}`")),
-                                Label::secondary(file_id, previous_key.span.clone())
-                                    .with_message(format!("first use of option `{previous_key}`")),
+                                    .with_message(format!("another use of option `{key}`")),
+                                Label::secondary(file_id, previous_key.span.clone()).with_message(
+                                    format!("previous use of option `{previous_key}`"),
+                                ),
                             ]);
                         diagnostics.push(diagnostic);
                     }

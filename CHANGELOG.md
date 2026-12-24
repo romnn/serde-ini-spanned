@@ -9,8 +9,9 @@
 - **Breaking: `iter`, `keys` and `options` list an option once**, also when the section overrides a
   default, and all list the options of the section first. They return `impl Iterator`, and the types
   `Keys` and `OwnedKeys` are gone.
-- **Breaking: a `Section` lowercases the option names it is built from**, as `set` does, so
-  `lowercase_keys` is gone.
+- **Breaking: every option name in a `Section` is lowercase**, also in one built from a list, so
+  `lowercase_keys` is gone. `SectionProxyMut::section_mut` returns the `Section` instead of its map,
+  which let other names in.
 - **The name of a duplicate option has the span of the assignment that its value is from.** It used to
   have the span of the first one.
 - **In strict mode, the lines that continue a rejected duplicate are dropped with it.** They used to be

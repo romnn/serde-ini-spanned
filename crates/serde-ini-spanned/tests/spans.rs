@@ -405,9 +405,9 @@ fn duplicate_option_diagnostics_label_both_keys() -> eyre::Result<()> {
               ┌─ config.ini:3:3
               │
             2 │   clé = 1
-              │   --- first use of option `clé`
+              │   --- previous use of option `clé`
             3 │   clé = 2
-              │   ^^^ second use of option `clé`
+              │   ^^^ another use of option `clé`
 
         "}
     );
