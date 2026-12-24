@@ -2,14 +2,19 @@
 
 ## Unreleased
 
-- **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. They are
-  the `defaults()` of the configuration, together with options before the first section, and
-  `DEFAULT` is no longer listed as a section. `get`, the typed getters and indexing now find an
-  inherited option, while `get_mut` and `remove_option` still reach only what the section sets
-  itself.
-- **Breaking: a section lists an option it overrides once**, with its own value. `iter`, `keys` and
-  `options` used to list the default as well. They return `impl Iterator` now, and the types `Keys`
-  and `OwnedKeys` are gone.
+- **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. `get`, the
+  typed getters and indexing find an inherited option, while `get_mut` and `remove_option` reach only
+  what the section sets itself. `DEFAULT` is no section anymore: read and change its options with
+  `defaults()` and `defaults_mut()`, since `get("DEFAULT", ..)` finds nothing.
+- **Breaking: `iter`, `keys` and `options` list an option once**, also when the section overrides a
+  default, and all list the options of the section first. They return `impl Iterator`, and the types
+  `Keys` and `OwnedKeys` are gone.
+- **Breaking: a `Section` lowercases the option names it is built from**, as `set` does, so
+  `lowercase_keys` is gone.
+- **The name of a duplicate option has the span of the assignment that its value is from.** It used to
+  have the span of the first one.
+- **In strict mode, the lines that continue a rejected duplicate are dropped with it.** They used to be
+  added to the first value, whose span then ran over everything in between.
 
 ## v0.1.0
 

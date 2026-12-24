@@ -7,7 +7,7 @@ use crate::{
     parse::{Item, Parse, ParseState, Parser},
 };
 use codespan_reporting::diagnostic::{Diagnostic, Label};
-use indexmap::{Equivalent, IndexMap};
+use indexmap::{Equivalent, IndexMap, map::MutableKeys as _};
 use std::hash::Hash;
 
 /// A value that is not one of the boolean words [`convert_to_boolean`] accepts.
@@ -129,17 +129,6 @@ impl Section {
         self.inner.is_empty()
     }
 
-    /// Returns the section with every option name lowercased, the form that lookups expect.
-    #[must_use]
-    pub fn lowercase_keys(self) -> Self {
-        self.into_iter()
-            .map(|(mut k, v)| {
-                k.inner = k.inner.to_lowercase();
-                (k, v)
-            })
-            .collect()
-    }
-
     /// Returns the span of the section name.
     #[must_use]
     pub fn span(&self) -> &Span {
@@ -178,12 +167,19 @@ impl Section {
     }
 
     /// Sets option `key`, lowercasing its name, and returns the value it replaces.
+    ///
+    /// The option keeps its place in the order, and its name gets the span of `key`.
     pub fn set(
         &mut self,
         mut key: Spanned<String>,
         value: Spanned<String>,
     ) -> Option<Spanned<String>> {
         key.inner = key.inner.to_lowercase();
+        // `insert` alone would keep the name of the replaced option, with its span.
+        if let Some((_, stored_key, stored_value)) = self.inner.get_full_mut2(&key) {
+            *stored_key = key;
+            return Some(std::mem::replace(stored_value, value));
+        }
         self.inner.insert(key, value)
     }
 
@@ -318,10 +314,11 @@ impl<const N: usize> From<[(Spanned<String>, Spanned<String>); N]> for Section {
 
 impl FromIterator<(Spanned<String>, Spanned<String>)> for Section {
     fn from_iter<T: IntoIterator<Item = (Spanned<String>, Spanned<String>)>>(iter: T) -> Self {
-        Section {
-            inner: iter.into_iter().collect(),
-            ..Self::default()
+        let mut section = Self::default();
+        for (key, value) in iter {
+            section.set(key, value);
         }
+        section
     }
 }
 
@@ -402,12 +399,13 @@ where
         .or_else(|| defaults.get_key_value(key))
 }
 
-/// Iterates over the options of `defaults` that `section` does not set itself.
-fn inherited_options<'a>(
+/// Iterates over the options that [`find_option`] finds, those of `section` first.
+fn all_options<'a>(
     section: &'a Section,
     defaults: &'a Section,
 ) -> impl Iterator<Item = (&'a Spanned<String>, &'a Spanned<String>)> {
-    defaults.iter().filter(|(key, _)| !section.has_option(*key))
+    let inherited = defaults.iter().filter(|(key, _)| !section.has_option(*key));
+    section.iter().chain(inherited)
 }
 
 /// A shared view of a section and the options it inherits from the defaults of its configuration.
@@ -447,11 +445,8 @@ impl std::ops::Index<&str> for SectionProxy<'_> {
     type Output = Spanned<String>;
 
     fn index(&self, index: &str) -> &Self::Output {
-        if self.section.has_option(index) {
-            &self.section[index]
-        } else {
-            &self.defaults[index]
-        }
+        self.get_by_ref(index)
+            .unwrap_or_else(|| &self.section[index])
     }
 }
 
@@ -486,11 +481,8 @@ impl std::ops::Index<&str> for SectionProxyMut<'_> {
     type Output = Spanned<String>;
 
     fn index(&self, index: &str) -> &Self::Output {
-        if self.section.has_option(index) {
-            &self.section[index]
-        } else {
-            &self.defaults[index]
-        }
+        self.get_by_ref(index)
+            .unwrap_or_else(|| &self.section[index])
     }
 }
 
@@ -527,19 +519,14 @@ impl<'a> SectionProxyMut<'a> {
     }
 
     /// Sets option `key`, lowercasing its name, and returns the value it replaces.
-    pub fn set(
-        &mut self,
-        mut key: Spanned<String>,
-        value: Spanned<String>,
-    ) -> Option<Spanned<String>> {
-        key.inner = key.inner.to_lowercase();
-        self.section_mut().insert(key, value)
+    pub fn set(&mut self, key: Spanned<String>, value: Spanned<String>) -> Option<Spanned<String>> {
+        self.section.set(key, value)
     }
 
     /// Returns the value of option `key` in the section for modification, matched
     /// case-insensitively.
     ///
-    /// An inherited option is not found, since changing it would change every section.
+    /// Returns `None` for an inherited option, which [`Value::defaults_mut`] changes.
     pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -561,7 +548,7 @@ impl<'a> SectionProxyMut<'a> {
     /// Removes option `key` from the section, matched case-insensitively, and returns its value.
     ///
     /// The remaining options keep their order.
-    /// An inherited option stays in the defaults, and the section still inherits it.
+    /// The section then inherits the option if the defaults have it.
     pub fn remove_option<Q>(&mut self, key: &Q) -> Option<Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
@@ -626,7 +613,7 @@ macro_rules! impl_section_proxy {
             }
 
             /// Like [`Self::keys`], but borrows the proxy instead of consuming it.
-            #[deprecated(note = "use `keys_by_ref`")]
+            #[deprecated(since = "0.1.0", note = "use `keys_by_ref`")]
             pub fn options_by_ref(&self) -> impl Iterator<Item = &Spanned<String>> {
                 self.keys_by_ref()
             }
@@ -636,22 +623,19 @@ macro_rules! impl_section_proxy {
                 self.keys()
             }
 
-            /// Iterates over the options the section inherits, then over those it sets.
+            /// Iterates over the options the section sets, then over those it inherits.
             pub fn iter(self) -> impl Iterator<Item = (&'a Spanned<String>, &'a Spanned<String>)> {
-                inherited_options(self.section, self.defaults).chain(self.section.iter())
+                all_options(self.section, self.defaults)
             }
 
-            /// Iterates over the names of the options the section sets, then over those of the
-            /// options it inherits.
+            /// Iterates over the option names, in the order of [`Self::iter`].
             pub fn keys(self) -> impl Iterator<Item = &'a Spanned<String>> {
-                let inherited = inherited_options(self.section, self.defaults);
-                self.section.keys().chain(inherited.map(|(key, _)| key))
+                all_options(self.section, self.defaults).map(|(key, _)| key)
             }
 
             /// Like [`Self::keys`], but borrows the proxy instead of consuming it.
             pub fn keys_by_ref(&self) -> impl Iterator<Item = &Spanned<String>> {
-                let inherited = inherited_options(self.section, self.defaults);
-                self.section.keys().chain(inherited.map(|(key, _)| key))
+                all_options(self.section, self.defaults).map(|(key, _)| key)
             }
 
             /// Returns the value of option `key`, set or inherited, matched case-insensitively.
@@ -795,7 +779,7 @@ impl Value {
     pub fn with_defaults(defaults: Section) -> Self {
         Self {
             sections: Sections::default(),
-            defaults: defaults.lowercase_keys(),
+            defaults,
         }
     }
 
@@ -805,8 +789,7 @@ impl Value {
         name: Spanned<String>,
         section: impl Into<Section>,
     ) -> Option<Section> {
-        let section: Section = section.into();
-        let mut section = section.lowercase_keys();
+        let mut section: Section = section.into();
         section.name = name.clone();
         self.sections.insert(name, section)
     }
@@ -920,7 +903,7 @@ impl Value {
 
     /// Returns the value of `option` in `section` for modification, matched case-insensitively.
     ///
-    /// An inherited option is not found, since changing it would change every section.
+    /// Returns `None` for an inherited option, which [`Value::defaults_mut`] changes.
     pub fn get_mut<'a>(
         &'a mut self,
         section: &str,
@@ -1067,7 +1050,6 @@ pub fn from_reader<F: PartialEq + Copy>(
                     finalize_continuation_value(current_option.as_ref(), section);
 
                     key.inner = key.inner.to_lowercase();
-                    current_option = Some(key.clone());
                     let existing = section.get_key_value(&key);
                     if let Some((previous_key, _previous_value)) = existing {
                         let diagnostic = Diagnostic::warning_or_error(options.strict)
@@ -1081,7 +1063,10 @@ pub fn from_reader<F: PartialEq + Copy>(
                         diagnostics.push(diagnostic);
                     }
 
-                    if !(options.strict && existing.is_some()) {
+                    // The lines that continue a rejected duplicate are dropped with it.
+                    let is_rejected = options.strict && existing.is_some();
+                    current_option = (!is_rejected).then(|| key.clone());
+                    if !is_rejected {
                         section.set(key, value);
                     }
                 }

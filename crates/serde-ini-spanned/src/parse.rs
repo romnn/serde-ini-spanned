@@ -1170,7 +1170,7 @@ mod tests {
         //                      "nekey{}nevalue\n".format(self.delimiters[0]),
         //                      defaults={"key":"value"})
         // self.assertTrue(cf.has_option("section", "Key"))
-        sim_assert_eq!(config.has_option("section", "Key"), true);
+        sim_assert_eq!(config.get("section", "Key").deref_inner(), Some("value"));
         Ok(())
     }
 
@@ -1584,10 +1584,10 @@ mod tests {
         sim_assert_eq!(
             config.section("section").unwrap().items_vec(),
             vec![
-                ("default", "<default>"),
                 ("name", "%(value)s"),
                 ("key", "|%(name)s|"),
                 ("getdefault", "|%(default)s|"),
+                ("default", "<default>"),
             ]
         );
         sim_assert_eq!(config.section("no such section"), None);
@@ -2083,7 +2083,6 @@ mod tests {
         sim_assert_eq!(
             config.section("strange").unwrap().items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("values", "that are indented"),
                 (
                     "other",
@@ -2094,6 +2093,7 @@ mod tests {
                           lines",
                     }
                 ),
+                ("go", "%(interpolate)s"),
             ]
         );
         let multiline_expected = indoc::indoc! {"\
@@ -2111,10 +2111,10 @@ mod tests {
         sim_assert_eq!(
             config.section("corruption").unwrap().items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("value", multiline_expected),
                 ("another value", ""),
                 // ("yet another", "")
+                ("go", "%(interpolate)s"),
             ]
         );
         sim_assert_eq!(
@@ -2123,17 +2123,16 @@ mod tests {
                 .unwrap()
                 .items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("and that does not mean", "anything"),
                 ("are they subsections", "False"),
                 ("if you want subsections", "use XML"),
                 ("lets use some unicode", "片仮名"), // note: lowercased key
+                ("go", "%(interpolate)s"),
             ]
         );
         sim_assert_eq!(
             config.section("another one!").unwrap().items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("even if values are indented like this", "seriously"),
                 ("yes, this still applies to", r#"section "another one!""#),
                 (
@@ -2150,26 +2149,27 @@ mod tests {
                     }
                 ),
                 ("interpolate", "anything will do"),
+                ("go", "%(interpolate)s"),
             ]
         );
         sim_assert_eq!(
             config.section("no values here").unwrap().items_vec(),
-            vec![("go", "%(interpolate)s"),],
+            vec![("go", "%(interpolate)s")],
         );
         sim_assert_eq!(
             config.section("tricky interpolation").unwrap().items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("interpolate", "do this"),
                 ("lets", "%(go)s"),
+                ("go", "%(interpolate)s"),
             ],
         );
         sim_assert_eq!(
             config.section("more interpolation").unwrap().items_vec(),
             vec![
-                ("go", "%(interpolate)s"),
                 ("interpolate", "go shopping"),
                 ("lets", "%(go)s"),
+                ("go", "%(interpolate)s"),
             ],
         );
 
