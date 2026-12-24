@@ -599,15 +599,13 @@ mod tests {
         "};
 
         let have = parse(config, Options::default()).0?;
-        let mut expected = Value::with_defaults([].into_iter().collect());
-
-        expected.add_section(
-            "DEFAULT".into(),
+        let mut expected = Value::with_defaults(
             [
                 ("key1".into(), "value1".into()),
                 ("pizzatime".into(), "yes".into()),
                 ("cost".into(), "9".into()),
-            ],
+            ]
+            .into(),
         );
 
         expected.add_section(
@@ -620,12 +618,7 @@ mod tests {
         sim_assert_eq!(have.clone().cleared_spans(), expected, "values match");
 
         // check that spans match
-        sim_assert_eq!(
-            &config[have.section("DEFAULT").unwrap().span().clone()],
-            "DEFAULT"
-        );
-
-        let v = have.section("DEFAULT").unwrap();
+        let v = have.section("topsecrets").unwrap();
         sim_assert_eq!(&config[v.key_span("key1").unwrap().clone()], "key1");
         sim_assert_eq!(&config[v["key1"].span.clone()], "value1");
         sim_assert_eq!(
@@ -636,7 +629,6 @@ mod tests {
         sim_assert_eq!(&config[v.key_span("cost").unwrap().clone()], "cost");
         sim_assert_eq!(&config[v["cost"].span.clone()], "9");
 
-        let v = have.section("topsecrets").unwrap();
         sim_assert_eq!(
             &config[v.key_span("nuclear launch codes").unwrap().clone()],
             "nuclear launch codes"
@@ -1171,14 +1163,14 @@ mod tests {
             ",
             DEFAULT_ASSIGNMENT_DELIMITERS[0],
         );
-        let config = parse(&config, Options::default()).0?;
+        let mut config = parse(&config, Options::default()).0?;
+        config.defaults_mut().set("key".into(), "value".into());
 
         // cf = self.fromstring("[section]\n"
         //                      "nekey{}nevalue\n".format(self.delimiters[0]),
         //                      defaults={"key":"value"})
         // self.assertTrue(cf.has_option("section", "Key"))
-        // TODO(roman): this was true but we do not implement defaults
-        sim_assert_eq!(config.has_option("section", "Key"), false);
+        sim_assert_eq!(config.has_option("section", "Key"), true);
         Ok(())
     }
 
@@ -2079,7 +2071,6 @@ mod tests {
         sim_assert_eq!(
             config.section_names().collect::<Vec<_>>(),
             vec![
-                "DEFAULT",
                 "strange",
                 "corruption",
                 "yeah, sections can be indented as well",
@@ -2090,12 +2081,9 @@ mod tests {
             ]
         );
         sim_assert_eq!(
-            config.section("DEFAULT").unwrap().items_vec(),
-            vec![("go", "%(interpolate)s")]
-        );
-        sim_assert_eq!(
             config.section("strange").unwrap().items_vec(),
             vec![
+                ("go", "%(interpolate)s"),
                 ("values", "that are indented"),
                 (
                     "other",
@@ -2123,6 +2111,7 @@ mod tests {
         sim_assert_eq!(
             config.section("corruption").unwrap().items_vec(),
             vec![
+                ("go", "%(interpolate)s"),
                 ("value", multiline_expected),
                 ("another value", ""),
                 // ("yet another", "")
@@ -2134,6 +2123,7 @@ mod tests {
                 .unwrap()
                 .items_vec(),
             vec![
+                ("go", "%(interpolate)s"),
                 ("and that does not mean", "anything"),
                 ("are they subsections", "False"),
                 ("if you want subsections", "use XML"),
@@ -2143,6 +2133,7 @@ mod tests {
         sim_assert_eq!(
             config.section("another one!").unwrap().items_vec(),
             vec![
+                ("go", "%(interpolate)s"),
                 ("even if values are indented like this", "seriously"),
                 ("yes, this still applies to", r#"section "another one!""#),
                 (
@@ -2163,15 +2154,23 @@ mod tests {
         );
         sim_assert_eq!(
             config.section("no values here").unwrap().items_vec(),
-            vec![],
+            vec![("go", "%(interpolate)s"),],
         );
         sim_assert_eq!(
             config.section("tricky interpolation").unwrap().items_vec(),
-            vec![("interpolate", "do this"), ("lets", "%(go)s"),],
+            vec![
+                ("go", "%(interpolate)s"),
+                ("interpolate", "do this"),
+                ("lets", "%(go)s"),
+            ],
         );
         sim_assert_eq!(
             config.section("more interpolation").unwrap().items_vec(),
-            vec![("interpolate", "go shopping"), ("lets", "%(go)s"),],
+            vec![
+                ("go", "%(interpolate)s"),
+                ("interpolate", "go shopping"),
+                ("lets", "%(go)s"),
+            ],
         );
 
         Ok(())

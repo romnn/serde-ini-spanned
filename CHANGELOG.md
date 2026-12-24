@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. They are
+  the `defaults()` of the configuration, together with options before the first section, and
+  `DEFAULT` is no longer listed as a section. `get`, the typed getters and indexing now find an
+  inherited option, while `get_mut` and `remove_option` still reach only what the section sets
+  itself.
+- **Breaking: a section lists an option it overrides once**, with its own value. `iter`, `keys` and
+  `options` used to list the default as well. They return `impl Iterator` now, and the types `Keys`
+  and `OwnedKeys` are gone.
+
 ## v0.1.0
 
 - **Spans are byte ranges into the source for any UTF-8 input.** Multi-byte text before a section
