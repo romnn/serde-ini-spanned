@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 - **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. `get`, the
   typed getters and indexing find an inherited option, while `get_mut` and `remove_option` reach only
