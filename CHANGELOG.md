@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. `get`, the
+  typed getters and indexing find an inherited option, while `get_mut` and `remove_option` reach only
+  what the section sets itself. `DEFAULT` is no section anymore: read and change its options with
+  `defaults()` and `defaults_mut()`, since `get("DEFAULT", ..)` finds nothing.
+- **Breaking: `iter`, `keys` and `options` list an option once**, also when the section overrides a
+  default, and all list the options of the section first. They return `impl Iterator`, and the types
+  `Keys` and `OwnedKeys` are gone.
+- **Breaking: every option name in a `Section` is lowercase**, also in one built from a list, so
+  `lowercase_keys` is gone. `SectionProxyMut::section_mut` returns the `Section` instead of its map,
+  which let other names in.
+- **The name of a duplicate option has the span of the assignment that its value is from.** It used to
+  have the span of the first one.
+- **In strict mode, the lines that continue a rejected duplicate are dropped with it.** They used to be
+  added to the first value, whose span then ran over everything in between.
+
 ## v0.1.0
 
 - **Spans are byte ranges into the source for any UTF-8 input.** Multi-byte text before a section
