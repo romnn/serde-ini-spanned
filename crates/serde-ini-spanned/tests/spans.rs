@@ -6,7 +6,7 @@ use codespan_reporting::{
     term,
 };
 use color_eyre::eyre;
-use serde_ini_spanned::{Error, Options, ParseConfig, Span, Value, from_str, parse::SyntaxError};
+use serde_ini_spanned::{Error, Options, ParseConfig, Span, Value, from_str};
 use similar_asserts::assert_eq as sim_assert_eq;
 
 fn parse(source: &str, options: Options) -> Result<Value, Error> {
@@ -229,10 +229,10 @@ fn inline_comment_prefixes_start_a_comment_only_after_whitespace() -> eyre::Resu
 }
 
 #[test]
-fn an_empty_inline_comment_prefix_does_not_split_a_character() {
+fn an_empty_inline_comment_prefix_does_not_split_a_character() -> eyre::Result<()> {
     // An empty prefix matches at every byte, including inside `é`, but a comment can only start
-    // at the start of the line or after whitespace. It starts at the start of the line here,
-    // which leaves no assignment.
+    // at the start of the line or after whitespace. Every line is a comment here, as in
+    // configparser.
     let source = indoc::indoc! {"
         [s]
         é = 1"};
@@ -240,16 +240,9 @@ fn an_empty_inline_comment_prefix_does_not_split_a_character() {
         parser_config: ParseConfig::default().with_inline_comment_prefixes([""]),
         ..Options::default()
     };
-    let result = parse(source, options);
-    assert!(
-        matches!(
-            result,
-            Err(Error::Syntax(
-                SyntaxError::MissingAssignmentDelimiter { .. }
-            ))
-        ),
-        "{result:?}"
-    );
+    let config = parse(source, options)?;
+    sim_assert_eq!(config.section_names().count(), 0);
+    Ok(())
 }
 
 #[test]
@@ -417,6 +410,25 @@ fn duplicate_option_diagnostics_label_both_keys() -> eyre::Result<()> {
               │   ^^^ second use of option `clé`
 
         "}
+    );
+    Ok(())
+}
+
+/// A line can end in `\r` alone, as in files of old Mac programs, also next to other endings.
+#[test]
+fn carriage_return_ends_a_line() -> eyre::Result<()> {
+    let source = indoc::indoc! {"
+        [sé]\r# note\rclé = un\r  deux\r\r
+        autre = ü
+    "};
+    let config = parse(source, Options::default())?;
+    sim_assert_eq!(
+        option_text(source, &config, "sé", "clé")?,
+        ("sé", "clé", "un\r  deux")
+    );
+    sim_assert_eq!(
+        option_text(source, &config, "sé", "autre")?,
+        ("sé", "autre", "ü")
     );
     Ok(())
 }
