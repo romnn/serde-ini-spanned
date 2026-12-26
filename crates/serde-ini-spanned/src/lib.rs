@@ -9,7 +9,10 @@ pub mod value;
 
 pub use parse::{Config as ParseConfig, Error};
 pub use spanned::{DerefInner, Span, Spanned};
-pub use value::{Options, Section, SectionProxy, SectionProxyMut, Value, from_reader, from_str};
+pub use value::{
+    InvalidValueError, Options, Section, SectionProxy, SectionProxyMut, Value, from_reader,
+    from_str,
+};
 
 #[cfg(test)]
 mod tests {

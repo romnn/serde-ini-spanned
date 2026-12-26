@@ -20,9 +20,6 @@ exclude = [
   "tests",
 ]
 
-[lib]
-crate-type = ["cdylib", "lib"]
-
 [lints]
 workspace = true
 
