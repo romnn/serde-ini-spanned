@@ -1464,6 +1464,7 @@ mod tests {
                 config
                     .get_bool("BOOLTEST", &format!("e{x}"))
                     .unwrap_err()
+                    .source
                     .to_string()
                     .starts_with("invalid boolean: ")
             );
@@ -1482,7 +1483,7 @@ mod tests {
         // however, the user can manually detect when a key is present more than once
         sim_assert_eq!(
             config.add_section(Spanned::from("Foo"), []),
-            Some(Section::from_iter([]).with_name(Spanned::from("Foo"))),
+            Some(Section::default()),
         );
 
         // our implementation is very relaxed in that we collect all the options from all the
@@ -1612,15 +1613,15 @@ mod tests {
         let mut config = parse(&config, Options::default()).0?;
 
         sim_assert_eq!(
-            config.pop().map(|section| section.name).as_deref(),
+            config.pop().map(|(name, _)| name).as_deref(),
             Some("section1")
         );
         sim_assert_eq!(
-            config.pop().map(|section| section.name).as_deref(),
+            config.pop().map(|(name, _)| name).as_deref(),
             Some("section2")
         );
         sim_assert_eq!(
-            config.pop().map(|section| section.name).as_deref(),
+            config.pop().map(|(name, _)| name).as_deref(),
             Some("section3")
         );
         sim_assert_eq!(config.pop(), None);

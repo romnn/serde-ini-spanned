@@ -4,6 +4,7 @@
 ///
 /// Each item is the byte offset of a line and the line without its ending, which is `\n`, `\r\n` or
 /// `\r` as for a file that Python opens as text.
+/// A byte order mark at the start of the input is not part of the first line.
 #[derive(Debug)]
 pub struct Lines<B> {
     offset: usize,
@@ -26,6 +27,8 @@ impl<B> Lines<B> {
     }
 }
 
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 impl<B: std::io::BufRead> Iterator for Lines<B> {
     type Item = Result<(usize, String), std::io::Error>;
 
@@ -37,6 +40,10 @@ impl<B: std::io::BufRead> Iterator for Lines<B> {
                 Ok(0) => return None,
                 Ok(_) => {}
                 Err(err) => return Some(Err(err)),
+            }
+            if self.offset == 0 && self.text.starts_with(BYTE_ORDER_MARK) {
+                self.offset = BYTE_ORDER_MARK.len_utf8();
+                self.next_line = self.offset;
             }
         }
 

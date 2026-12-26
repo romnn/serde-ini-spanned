@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: the errors of `get_int`, `get_float` and `get_bool` say which value is wrong.** They are
+  an `InvalidValueError` with the name of the option, the span of its value and the former error as
+  `source`, and `to_diagnostics` labels the value.
+- **Breaking: a section has its name only as its key in `Value`.** `Section::name`, `with_name` and
+  `span` are gone, and `SectionProxy` has the `name`. `pop` returns the name with the section, and
+  `replace_with` keeps the name. The span of a section that appears twice is its first header.
+- **Breaking: no lookup borrows the option name,** so `config.get("server", &format!("port_{i}"))`
+  compiles. What a `SectionProxy` returns lives as long as the configuration, and `get_owned` is gone,
+  since `get` does the same.
+- **`Value::line_spans` returns the span of each line of a value,** so a diagnostic can label one item
+  of a list over several lines.
+- **A section that appears twice is reported,** like an option that does: as a warning, or an error in
+  strict mode. Its options are still merged.
+- **A byte order mark at the start of the input is skipped.** It used to hide the first section header.
+- **The crate builds as a Rust library only,** without a shared library that nothing could use.
+
 ## v0.2.0
 
 - **Breaking: every section inherits the options under `[DEFAULT]`**, as in configparser. `get`, the

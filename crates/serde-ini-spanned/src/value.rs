@@ -33,6 +33,47 @@ pub fn convert_to_boolean(value: &str) -> Result<bool, InvalidBooleanError> {
     }
 }
 
+/// The value of an option that is not of the type a getter was asked for.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[error("invalid value of option `{option}`")]
+pub struct InvalidValueError<E> {
+    /// The name of the option.
+    pub option: String,
+    /// The span of the value.
+    pub span: Span,
+    /// Why the value does not convert.
+    pub source: E,
+}
+
+impl<E: std::fmt::Display> InvalidValueError<E> {
+    /// Converts the error into a diagnostic that labels the value in the file `file_id`.
+    pub fn to_diagnostics<F>(&self, file_id: F) -> Diagnostic<F> {
+        Diagnostic::error()
+            .with_message(format!("invalid value of option `{}`", self.option))
+            .with_labels(vec![
+                Label::primary(file_id, self.span.clone()).with_message(self.source.to_string()),
+            ])
+    }
+}
+
+/// Converts the value of an option, if there is one, with `convert`.
+fn convert_option<T, E>(
+    option: Option<(&Spanned<String>, &Spanned<String>)>,
+    convert: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<Option<Spanned<T>>, InvalidValueError<E>> {
+    let Some((name, value)) = option else {
+        return Ok(None);
+    };
+    match convert(value) {
+        Ok(converted) => Ok(Some(Spanned::new(value.span.clone(), converted))),
+        Err(source) => Err(InvalidValueError {
+            option: name.inner.clone(),
+            span: value.span.clone(),
+            source,
+        }),
+    }
+}
+
 /// Resets every span to empty, so debug output carries no source positions.
 pub trait ClearSpans {
     /// Resets every span in place.
@@ -52,28 +93,32 @@ pub trait ClearSpans {
 /// The options of a section in insertion order, keyed by lowercase option name.
 pub type RawSection = IndexMap<Spanned<String>, Spanned<String>>;
 
-/// A named section of options.
+/// The options of a section, whose name is its key in [`Value`].
 ///
 /// Option names are lowercased when set and when looked up, as in configparser.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Section {
     inner: RawSection,
-    /// The section name, spanning the name between the brackets of its header.
-    pub name: Spanned<String>,
 }
 
-impl Default for Section {
-    fn default() -> Self {
-        Self {
-            inner: IndexMap::default(),
-            name: Spanned::dummy(String::new()),
-        }
+/// Inserts `value` under `key` and returns the value it replaces.
+///
+/// The entry keeps its place in the order and gets `key` with its span, where [`IndexMap::insert`]
+/// alone would keep the old key.
+fn insert_spanned<V>(
+    map: &mut IndexMap<Spanned<String>, V>,
+    key: Spanned<String>,
+    value: V,
+) -> Option<V> {
+    if let Some((_, stored_key, stored_value)) = map.get_full_mut2(&key) {
+        *stored_key = key;
+        return Some(std::mem::replace(stored_value, value));
     }
+    map.insert(key, value)
 }
 
 impl ClearSpans for Section {
     fn clear_spans(&mut self) {
-        self.name.span = Span::default();
         self.inner = self
             .inner
             .drain(..)
@@ -116,23 +161,10 @@ impl std::fmt::Display for Section {
 }
 
 impl Section {
-    /// Sets the section name.
-    #[must_use]
-    pub fn with_name(mut self, name: Spanned<String>) -> Self {
-        self.name = name;
-        self
-    }
-
     /// Returns whether the section has no options.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
-    }
-
-    /// Returns the span of the section name.
-    #[must_use]
-    pub fn span(&self) -> &Span {
-        &self.name.span
     }
 
     /// Removes the options in `range` of the insertion order and iterates over them.
@@ -175,12 +207,7 @@ impl Section {
         value: Spanned<String>,
     ) -> Option<Spanned<String>> {
         key.inner = key.inner.to_lowercase();
-        // `insert` alone would keep the name of the replaced option, with its span.
-        if let Some((_, stored_key, stored_value)) = self.inner.get_full_mut2(&key) {
-            *stored_key = key;
-            return Some(std::mem::replace(stored_value, value));
-        }
-        self.inner.insert(key, value)
+        insert_spanned(&mut self.inner, key, value)
     }
 
     /// Returns the value of option `key` for modification, matched case-insensitively.
@@ -234,43 +261,33 @@ impl Section {
     ///
     /// # Errors
     /// Errors if the value is not a valid integer.
-    pub fn get_int(&self, key: &str) -> Result<Option<Spanned<i32>>, std::num::ParseIntError> {
-        self.get(key)
-            .map(|value| {
-                value
-                    .as_ref()
-                    .parse()
-                    .map(|int| Spanned::new(value.span.clone(), int))
-            })
-            .transpose()
+    pub fn get_int(
+        &self,
+        key: &str,
+    ) -> Result<Option<Spanned<i32>>, InvalidValueError<std::num::ParseIntError>> {
+        convert_option(self.get_key_value(key), str::parse)
     }
 
     /// Get floating point value.
     ///
     /// # Errors
     /// Errors if the value is not a valid float.
-    pub fn get_float(&self, key: &str) -> Result<Option<Spanned<f64>>, std::num::ParseFloatError> {
-        self.get(key)
-            .map(|value| {
-                value
-                    .as_ref()
-                    .parse()
-                    .map(|float| Spanned::new(value.span.clone(), float))
-            })
-            .transpose()
+    pub fn get_float(
+        &self,
+        key: &str,
+    ) -> Result<Option<Spanned<f64>>, InvalidValueError<std::num::ParseFloatError>> {
+        convert_option(self.get_key_value(key), str::parse)
     }
 
     /// Get boolean value.
     ///
     /// # Errors
     /// Errors if the value is not a valid boolean.
-    pub fn get_bool(&self, key: &str) -> Result<Option<Spanned<bool>>, InvalidBooleanError> {
-        self.get(key)
-            .map(|value| {
-                convert_to_boolean(value.as_ref())
-                    .map(|boolean| Spanned::new(value.span.clone(), boolean))
-            })
-            .transpose()
+    pub fn get_bool(
+        &self,
+        key: &str,
+    ) -> Result<Option<Spanned<bool>>, InvalidValueError<InvalidBooleanError>> {
+        convert_option(self.get_key_value(key), convert_to_boolean)
     }
 }
 
@@ -350,11 +367,23 @@ pub type Sections = IndexMap<Spanned<String>, Section>;
 /// read them as options of the section.
 ///
 /// A change to a section never changes the defaults.
-#[derive(Debug, Clone, Eq, PartialEq, Default)]
+///
+/// Equality compares the sections and the defaults, not where they were in the source.
+#[derive(Debug, Clone, Default)]
 pub struct Value {
     sections: Sections,
     defaults: Section,
+    /// The span of each line that values were parsed from, in the order of the source.
+    line_spans: Vec<Span>,
 }
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        self.sections == other.sections && self.defaults == other.defaults
+    }
+}
+
+impl Eq for Value {}
 
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -381,6 +410,7 @@ impl ClearSpans for Value {
             .map(|(k, v)| (Spanned::dummy(k.into_inner()), v.cleared_spans()))
             .collect();
         self.defaults.clear_spans();
+        self.line_spans.clear();
     }
 }
 
@@ -411,6 +441,8 @@ fn all_options<'a>(
 /// A shared view of a section and the options it inherits from the defaults of its configuration.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SectionProxy<'a> {
+    /// The section name, spanning the name between the brackets of its header.
+    pub name: &'a Spanned<String>,
     /// The section, without the options it inherits.
     pub section: &'a Section,
     defaults: &'a Section,
@@ -454,6 +486,8 @@ impl std::ops::Index<&str> for SectionProxy<'_> {
 ///
 /// Reading falls back on the defaults, and every change applies to the section alone.
 pub struct SectionProxyMut<'a> {
+    /// The section name, spanning the name between the brackets of its header.
+    pub name: &'a Spanned<String>,
     section: &'a mut Section,
     defaults: &'a Section,
 }
@@ -500,7 +534,7 @@ impl<'a> SectionProxyMut<'a> {
         self.section
     }
 
-    /// Replaces the whole section, its name included.
+    /// Replaces the options of the section, which keeps its name.
     pub fn replace_with(&mut self, section: Section) {
         *self.section = section;
     }
@@ -534,7 +568,7 @@ impl<'a> SectionProxyMut<'a> {
 
     /// Like [`Self::get_mut`], but consumes the proxy, so the reference lives as long as the
     /// configuration borrow.
-    pub fn get_mut_owned<Q>(self, key: &'a Q) -> Option<&'a mut Spanned<String>>
+    pub fn get_mut_owned<Q>(self, key: &Q) -> Option<&'a mut Spanned<String>>
     where
         Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
     {
@@ -589,27 +623,28 @@ impl Lowercase for &Spanned<String> {
     }
 }
 
-/// A section without a name or options.
+/// A section without options.
 pub static EMPTY_SECTION: std::sync::LazyLock<Section> = std::sync::LazyLock::new(Section::default);
 
+/// Implements the lookups of a proxy, whose results live for `$borrowed` when they borrow the proxy.
 macro_rules! impl_section_proxy {
-    ($name:ident) => {
+    ($name:ident, $borrowed:lifetime) => {
         impl<'a> $name<'a> {
             /// Returns the span of the section name.
             #[must_use]
-            pub fn span(&self) -> &Span {
-                &self.section.name.span
+            pub fn span(&self) -> &$borrowed Span {
+                &self.name.span
             }
 
             /// Returns the options of the section, without those it inherits.
             #[must_use]
-            pub fn section(&self) -> &RawSection {
+            pub fn section(&self) -> &$borrowed RawSection {
                 &self.section.inner
             }
 
             /// Like [`Self::keys`], but borrows the proxy instead of consuming it.
             #[deprecated(since = "0.1.0", note = "use `keys_by_ref`")]
-            pub fn options_by_ref(&self) -> impl Iterator<Item = &Spanned<String>> {
+            pub fn options_by_ref(&self) -> impl Iterator<Item = &$borrowed Spanned<String>> + use<$borrowed> {
                 self.keys_by_ref()
             }
 
@@ -629,7 +664,7 @@ macro_rules! impl_section_proxy {
             }
 
             /// Like [`Self::keys`], but borrows the proxy instead of consuming it.
-            pub fn keys_by_ref(&self) -> impl Iterator<Item = &Spanned<String>> {
+            pub fn keys_by_ref(&self) -> impl Iterator<Item = &$borrowed Spanned<String>> + use<$borrowed> {
                 all_options(self.section, self.defaults).map(|(key, _)| key)
             }
 
@@ -642,9 +677,8 @@ macro_rules! impl_section_proxy {
             }
 
             /// Like [`Self::get`], but borrows the proxy instead of consuming it.
-            pub fn get_by_ref<'b, Q>(&self, key: &'b Q) -> Option<&Spanned<String>>
+            pub fn get_by_ref<Q>(&self, key: &Q) -> Option<&$borrowed Spanned<String>>
             where
-                'a: 'b,
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
             {
                 self.get_key_value(key).map(|(_, value)| value)
@@ -652,7 +686,10 @@ macro_rules! impl_section_proxy {
 
             /// Returns the stored name and the value of option `key`, set or inherited, matched
             /// case-insensitively.
-            pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&Spanned<String>, &Spanned<String>)>
+            pub fn get_key_value<Q>(
+                &self,
+                key: &Q,
+            ) -> Option<(&$borrowed Spanned<String>, &$borrowed Spanned<String>)>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
             {
@@ -661,19 +698,11 @@ macro_rules! impl_section_proxy {
 
             /// Returns the span of the name of option `key`, set or inherited, matched
             /// case-insensitively.
-            pub fn key_span<Q>(&self, key: &Q) -> Option<&Span>
+            pub fn key_span<Q>(&self, key: &Q) -> Option<&$borrowed Span>
             where
                 Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
             {
                 self.get_key_value(key).map(|(name, _)| &name.span)
-            }
-
-            /// Like [`Self::get`], with the key borrowed as long as the configuration.
-            pub fn get_owned<Q>(self, key: &'a Q) -> Option<&'a Spanned<String>>
-            where
-                Q: ?Sized + Hash + Equivalent<Spanned<String>> + Lowercase,
-            {
-                self.get(key)
             }
 
             /// Returns whether option `key` is set or inherited, matched case-insensitively.
@@ -691,15 +720,8 @@ macro_rules! impl_section_proxy {
             pub fn get_int(
                 self,
                 key: &str,
-            ) -> Result<Option<Spanned<i32>>, std::num::ParseIntError> {
-                self.get(key)
-                    .map(|value| {
-                        value
-                            .as_ref()
-                            .parse()
-                            .map(|int| Spanned::new(value.span.clone(), int))
-                    })
-                    .transpose()
+            ) -> Result<Option<Spanned<i32>>, InvalidValueError<std::num::ParseIntError>> {
+                convert_option(self.get_key_value(key), str::parse)
             }
 
             /// Get floating point value.
@@ -709,39 +731,30 @@ macro_rules! impl_section_proxy {
             pub fn get_float(
                 self,
                 key: &str,
-            ) -> Result<Option<Spanned<f64>>, std::num::ParseFloatError> {
-                self.get(key)
-                    .map(|value| {
-                        value
-                            .as_ref()
-                            .parse()
-                            .map(|float| Spanned::new(value.span.clone(), float))
-                    })
-                    .transpose()
+            ) -> Result<Option<Spanned<f64>>, InvalidValueError<std::num::ParseFloatError>> {
+                convert_option(self.get_key_value(key), str::parse)
             }
 
             /// Get boolean value.
             ///
             /// # Errors
             /// Errors if the value is not a valid boolean.
-            pub fn get_bool(self, key: &str) -> Result<Option<Spanned<bool>>, InvalidBooleanError> {
-                self.get(key)
-                    .map(|value| {
-                        convert_to_boolean(value.as_ref())
-                            .map(|boolean| Spanned::new(value.span.clone(), boolean))
-                    })
-                    .transpose()
+            pub fn get_bool(
+                self,
+                key: &str,
+            ) -> Result<Option<Spanned<bool>>, InvalidValueError<InvalidBooleanError>> {
+                convert_option(self.get_key_value(key), convert_to_boolean)
             }
         }
     };
 }
 
-impl_section_proxy!(SectionProxy);
-impl_section_proxy!(SectionProxyMut);
+impl_section_proxy!(SectionProxy, 'a);
+impl_section_proxy!(SectionProxyMut, '_);
 
 impl std::fmt::Display for SectionProxy<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Section({})", self.section.name.as_ref())
+        write!(f, "Section({})", self.name.as_ref())
     }
 }
 
@@ -760,33 +773,32 @@ impl Value {
         self.sections.is_empty() && self.defaults.is_empty()
     }
 
-    /// Replace a section a new configuration value from initial default values.
+    /// Adds a section or replaces the one with the same name, like [`Self::add_section`].
     ///
     /// # Returns
     /// The old section if present, an empty section otherwise.
     pub fn replace_section(&mut self, key: Spanned<String>, section: Section) -> Section {
-        let old_section = self.sections.entry(key).or_default();
-        std::mem::replace(old_section, section)
+        self.add_section(key, section).unwrap_or_default()
     }
 
     /// Create a new configuration value from initial default values.
     #[must_use]
     pub fn with_defaults(defaults: Section) -> Self {
         Self {
-            sections: Sections::default(),
             defaults,
+            ..Self::default()
         }
     }
 
-    /// Add a new section with a given name.
+    /// Adds a section and returns the one it replaces.
+    ///
+    /// A replaced section keeps its place in the order, and its name gets the span of `name`.
     pub fn add_section(
         &mut self,
         name: Spanned<String>,
         section: impl Into<Section>,
     ) -> Option<Section> {
-        let mut section: Section = section.into();
-        section.name = name.clone();
-        self.sections.insert(name, section)
+        insert_spanned(&mut self.sections, name, section.into())
     }
 
     /// Remove a section by name.
@@ -827,18 +839,19 @@ impl Value {
         self.sections.clear();
     }
 
-    /// Remove a section from the value.
+    /// Removes the first section and returns it with its name.
     ///
     /// The default section is never returned because it cannot be removed.
-    pub fn pop(&mut self) -> Option<Section> {
-        let first_section_name = self.sections.keys().next()?.clone();
-        self.remove_section(&first_section_name)
+    pub fn pop(&mut self) -> Option<(Spanned<String>, Section)> {
+        self.sections.shift_remove_index(0)
     }
 
     /// Get reference to section by name.
     #[must_use]
     pub fn section<'a>(&'a self, name: &str) -> Option<SectionProxy<'a>> {
-        self.sections.get(name).map(|section| SectionProxy {
+        let (name, section) = self.sections.get_key_value(name)?;
+        Some(SectionProxy {
+            name,
             section,
             defaults: &self.defaults,
         })
@@ -846,7 +859,9 @@ impl Value {
 
     /// Get mutable reference to section by name.
     pub fn section_mut(&mut self, name: &str) -> Option<SectionProxyMut<'_>> {
-        self.sections.get_mut(name).map(|section| SectionProxyMut {
+        let (_, name, section) = self.sections.get_full_mut(name)?;
+        Some(SectionProxyMut {
+            name,
             section,
             defaults: &self.defaults,
         })
@@ -891,9 +906,40 @@ impl Value {
 
     /// Returns the value of `option`, which `section` sets or inherits, matched case-insensitively.
     #[must_use]
-    pub fn get<'a>(&'a self, section: &str, option: &'a str) -> Option<&'a Spanned<String>> {
+    pub fn get<'a>(&'a self, section: &str, option: &str) -> Option<&'a Spanned<String>> {
         self.section(section)
-            .and_then(|section| section.get_owned(option))
+            .and_then(|section| section.get(option))
+    }
+
+    /// Returns the span of each line that `value`, a value of this configuration, was parsed from.
+    ///
+    /// The text of such a line is `&source[span]`, and the parsed text of the value is these lines,
+    /// joined with `\n`.
+    /// A blank line has an empty span.
+    /// A value that was not parsed has no lines, and one that was edited still has the lines of its
+    /// span.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use serde_ini_spanned::{Options, from_str};
+    /// let source = "[lint]\npaths =\n    src\n    # generated\n    tests\n";
+    /// let config = from_str(source, Options::default(), 0, &mut vec![])?;
+    /// let paths = config.get("lint", "paths").ok_or("no paths")?;
+    /// let lines: Vec<&str> = config
+    ///     .line_spans(paths)
+    ///     .iter()
+    ///     .map(|span| &source[span.clone()])
+    ///     .collect();
+    /// assert_eq!(lines, ["", "src", "tests"]);
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn line_spans(&self, value: &Spanned<String>) -> &[Span] {
+        let lines = &self.line_spans;
+        let start = lines.partition_point(|line| line.start < value.span.start);
+        let end = lines.partition_point(|line| line.end <= value.span.end);
+        lines.get(start..end).unwrap_or_default()
     }
 
     /// Returns the value of `option` in `section` for modification, matched case-insensitively.
@@ -902,7 +948,7 @@ impl Value {
     pub fn get_mut<'a>(
         &'a mut self,
         section: &str,
-        option: &'a str,
+        option: &str,
     ) -> Option<&'a mut Spanned<String>> {
         self.section_mut(section)
             .and_then(move |section| section.get_mut_owned(option))
@@ -916,10 +962,9 @@ impl Value {
         &self,
         section: &str,
         option: &str,
-    ) -> Result<Option<Spanned<i32>>, std::num::ParseIntError> {
+    ) -> Result<Option<Spanned<i32>>, InvalidValueError<std::num::ParseIntError>> {
         self.section(section)
-            .and_then(|section| section.get_int(option).transpose())
-            .transpose()
+            .map_or(Ok(None), |section| section.get_int(option))
     }
 
     /// Get floating point value.
@@ -930,10 +975,9 @@ impl Value {
         &self,
         section: &str,
         option: &str,
-    ) -> Result<Option<Spanned<f64>>, std::num::ParseFloatError> {
+    ) -> Result<Option<Spanned<f64>>, InvalidValueError<std::num::ParseFloatError>> {
         self.section(section)
-            .and_then(|section| section.get_float(option).transpose())
-            .transpose()
+            .map_or(Ok(None), |section| section.get_float(option))
     }
 
     /// Get boolean value.
@@ -944,10 +988,9 @@ impl Value {
         &self,
         section: &str,
         option: &str,
-    ) -> Result<Option<Spanned<bool>>, InvalidBooleanError> {
+    ) -> Result<Option<Spanned<bool>>, InvalidValueError<InvalidBooleanError>> {
         self.section(section)
-            .and_then(|section| section.get_bool(option).transpose())
-            .transpose()
+            .map_or(Ok(None), |section| section.get_bool(option))
     }
 }
 
@@ -972,6 +1015,27 @@ fn finalize_continuation_value(current_option: Option<&Spanned<String>>, section
         let trimmed_len = current_value.inner.trim_end().len();
         current_value.inner.truncate(trimmed_len);
     }
+}
+
+/// Returns the diagnostic for a section or an option, as `kind` says, whose name the source has twice.
+fn duplicate<F>(
+    kind: &str,
+    name: &Spanned<String>,
+    previous: &Spanned<String>,
+    strict: bool,
+    file_id: F,
+) -> Diagnostic<F>
+where
+    F: Copy + PartialEq,
+{
+    Diagnostic::warning_or_error(strict)
+        .with_message(format!("duplicate {kind} `{name}`"))
+        .with_labels(vec![
+            Label::primary(file_id, name.span.clone())
+                .with_message(format!("another use of {kind} `{name}`")),
+            Label::secondary(file_id, previous.span.clone())
+                .with_message(format!("previous use of {kind} `{name}`")),
+        ])
 }
 
 /// Parse a `serde_ini_spanned::Value` from a buffered reader.
@@ -1015,10 +1079,16 @@ pub fn from_reader<F: PartialEq + Copy>(
                     current_section = if name == DEFAULT_SECTION {
                         None
                     } else {
-                        let section_name = Spanned::new(span, name);
-                        let section = out.sections.entry(section_name.clone()).or_default();
-                        section.name = section_name.clone();
-                        Some(section_name)
+                        let name = Spanned::new(span, name);
+                        // The options of a repeated section join those of the first one.
+                        if let Some((previous, _)) = out.sections.get_key_value(&name) {
+                            let strict = options.strict;
+                            diagnostics
+                                .push(duplicate("section", &name, previous, strict, file_id));
+                        } else {
+                            out.sections.insert(name.clone(), Section::default());
+                        }
+                        Some(name)
                     };
                 }
                 Spanned {
@@ -1035,6 +1105,7 @@ pub fn from_reader<F: PartialEq + Copy>(
                         if !span.is_empty() {
                             current_value.span.end = span.end;
                         }
+                        out.line_spans.push(span);
                     }
                 }
                 Spanned {
@@ -1046,24 +1117,18 @@ pub fn from_reader<F: PartialEq + Copy>(
 
                     key.inner = key.inner.to_lowercase();
                     let existing = section.get_key_value(&key);
-                    if let Some((previous_key, _previous_value)) = existing {
-                        let diagnostic = Diagnostic::warning_or_error(options.strict)
-                            .with_message(format!("duplicate option `{key}`"))
-                            .with_labels(vec![
-                                Label::primary(file_id, key.span.clone())
-                                    .with_message(format!("another use of option `{key}`")),
-                                Label::secondary(file_id, previous_key.span.clone()).with_message(
-                                    format!("previous use of option `{previous_key}`"),
-                                ),
-                            ]);
-                        diagnostics.push(diagnostic);
+                    if let Some((previous, _)) = existing {
+                        let strict = options.strict;
+                        diagnostics.push(duplicate("option", &key, previous, strict, file_id));
                     }
 
                     // The lines that continue a rejected duplicate are dropped with it.
                     let is_rejected = options.strict && existing.is_some();
                     current_option = (!is_rejected).then(|| key.clone());
                     if !is_rejected {
+                        let span = value.span.clone();
                         section.set(key, value);
+                        out.line_spans.push(span);
                     }
                 }
             }
@@ -1081,7 +1146,7 @@ pub struct Options {
     /// Enable strict mode
     ///
     /// In strict mode, warnings are treated as errors.
-    /// For example, duplicate options will result in an error.  
+    /// For example, a duplicate section or option results in an error.
     pub strict: bool,
     /// How lines split into sections, options and comments.
     pub parser_config: ParseConfig,
